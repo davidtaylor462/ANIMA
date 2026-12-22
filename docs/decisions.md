@@ -92,3 +92,20 @@ Judgement calls made while building Phases 1 to 3, with what each costs if wrong
 - After a long outage, the 50-turn cap can drop a turn that was never read.
 - A turn opened by "stop" during a cut-in, with no speech detected, keeps an old delete counter and is not saved.
 - Memory search misses loosely related wording ("satay sauce" does not reach a peanut allergy).
+
+## Phase 5: face and Character Forge
+
+### Rulings
+
+- A background mask is used only if it keeps the eyes, mouth, cheeks and chin whole; otherwise the portrait is shown in the oval frame. The first version checked only the total area kept.
+- The default face's smile was enlarged after looking at it.
+
+### Left for later
+
+- A lost WebGL context leaves the face blank until reload.
+- Building a face blocks the page for about 150 ms twice, so a reply arriving then can show a response time that much too high.
+- Blinking while the eyes drift aside can flip a few thin triangles along the lid for a fraction of a second.
+- A stored character is checked for shape, not sense; a hand-edited one can draw oddly until the default is restored.
+- A face narrower than 20% of the picture is refused even if it has enough pixels, and so are files over 15 MB.
+- If saving a new face fails, a reload brings back the previous one.
+- One segmentation result is not released when the oval fallback is used.

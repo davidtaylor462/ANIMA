@@ -1,5 +1,10 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { useResponseTimer } from './audio/useResponseTimer'
+import type { Forged } from './avatar/forge'
+import { browserStorage, loadCharacter, removeCharacter, saveCharacter, type Stored } from './avatar/store'
+import { useCharacter } from './avatar/useCharacter'
+import { CharacterForge } from './components/CharacterForge'
+import { Avatar } from './components/Avatar'
 import { Camera } from './components/Camera'
 import { Controls, type Phase } from './components/Controls'
 import { MoodPanel } from './components/MoodPanel'
@@ -22,6 +27,16 @@ export default function App() {
   const [phase, setPhase] = useState<Phase>('idle')
   const [connection, setConnection] = useState<Connection | null>(null)
   const [failure, setFailure] = useState<string | null>(null)
+  const [stored, setStored] = useState<Stored | null>(() => loadCharacter(browserStorage()))
+  const character = useCharacter(stored)
+  const useFace = ({ image, rig }: Forged) => {
+    setStored({ image, rig })
+    return saveCharacter(browserStorage(), image, rig)
+  }
+  const removeFace = () => {
+    removeCharacter(browserStorage())
+    setStored(null)
+  }
   const awaiting = useRef<number | null>(null)
   awaiting.current = state.awaiting
 
@@ -73,8 +88,12 @@ export default function App() {
         </p>
       )}
       <div className="grid gap-4 md:grid-cols-[1fr_20rem]">
-        <Transcript lines={state.lines} />
         <div className="space-y-4">
+          <Avatar character={character} stream={connection?.remote} mood={state.mood} status={state.status} decision={state.decision} />
+          <Transcript lines={state.lines} />
+        </div>
+        <div className="space-y-4">
+          <CharacterForge custom={stored !== null} onUse={useFace} onRemove={removeFace} />
           <TurnPanel decision={state.decision} />
           {/* The server sends a mood only when the emotion system is on. */}
           {state.mood && <MoodPanel mood={state.mood} />}

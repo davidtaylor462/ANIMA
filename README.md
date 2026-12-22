@@ -1,6 +1,6 @@
 # ANIMA
 
-A voice companion you can interrupt. Phases 1 to 4: a full-duplex voice loop in the browser with smarter turn-taking, a mood that shapes the replies, memory across conversations, and a live, honest latency display.
+A voice companion you can interrupt. A full-duplex voice loop in the browser with smarter turn-taking, a mood that shapes the replies, memory across conversations, an animated face you can replace with your own portrait, and a live, honest latency display.
 
 ```text
 browser ⇄ WebRTC ⇄ Python server
@@ -16,6 +16,7 @@ browser ⇄ WebRTC ⇄ Python server
 - **Cutting in.** After 30 s without a finished-sounding pause she interjects once; only a stop word stops her then.
 - **Mood.** Pleasure, arousal, dominance and affinity react fast and take about 30 s to get half-way back. Your words (rated by a second model, beside the reply), your loudness and pitch, and, if you switch it on, your facial expression move it. It colours the wording, the voice (emotion and speed) and how soon she cuts in. The words rating applies from the next reply.
 - **Memory.** Facts about you and things that happened are kept between conversations, and the ones related to what you are saying are added to the prompt. See below.
+- **Face.** An avatar whose mouth follows her voice, which blinks, nods and shows her mood. See below.
 - **Take-back.** If you resume before any reply is audible, you get one answer to the whole sentence.
 
 ## Run it
@@ -35,7 +36,7 @@ uv run uvicorn app.main:app --port 8000
 ```bash
 cd frontend
 npm install
-bash scripts/fetch_face.sh        # face tracking files, only needed for the camera
+bash scripts/fetch_face.sh        # face models, for the camera and Character Forge
 npm run dev                    # open http://localhost:5173 in Chrome
 ```
 
@@ -96,6 +97,22 @@ Not yet verified with the real services.
 3. Delete a memory, then ask about it.
 4. Compare median response times with `MEMORY_ENABLED=false`.
 
+## The face and Character Forge
+
+The avatar is a picture stretched over a mesh and drawn with WebGL, entirely in the browser. The mouth follows the loudness and tone of the audio being played, so it is not exact lip sync. The default face is an original drawing made in code.
+
+**Character Forge** takes a JPEG or PNG portrait, finds the face, levels and crops it, removes the background and animates it. Use a front-facing picture with open eyes and a closed mouth. The picture is processed and stored in your browser (one custom face) and neither it nor the face measurements leave your machine. The face library (MediaPipe) does send Google a small usage report, without picture data, when it runs. **Use the default face** removes it. Only upload pictures of yourself or of invented characters.
+
+If background removal is not available or would cut into the face, the portrait is shown in a soft oval.
+
+### Face: live checklist
+
+Not yet verified with a real voice or a real photograph.
+
+1. Talk to her. The mouth should move with her voice and close when you interrupt.
+2. Say something kind, then something hurtful. The face should change.
+3. Upload a photo of yourself. Check the mouth, the eyes and the edge of the hair.
+
 ## Limits
 
-Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her. Memory search matches meaning only roughly: in a spot check, "satay sauce" did not reach a stored peanut allergy. There are no accounts, and memories cannot be edited, only deleted.
+Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her. Memory search matches meaning only roughly: in a spot check, "satay sauce" did not reach a stored peanut allergy. There are no accounts, and memories cannot be edited, only deleted. The face is flat: it cannot turn, and teeth are not drawn. Video clips are not built yet.
