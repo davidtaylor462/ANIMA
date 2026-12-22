@@ -1,6 +1,7 @@
 """Fakes for the providers and the audio output, plus a driver for the session."""
 
 import asyncio
+import time
 from collections import deque
 
 import numpy as np
@@ -27,20 +28,30 @@ class FakeStt:
         self.results: asyncio.Queue = asyncio.Queue()
         self.bytes = 0
         self.stall = False  # True: finalize never answers
+        self.delay = 0  # frames of audio before a Finalize is answered
+        self.late: list = []  # (due byte count, result)
+        self.spoke_until = 0.0  # words end where the speech did, as real word times do
 
     def queue(self, text: str):
         self.texts.append(text)
 
     async def send_audio(self, pcm):
         self.bytes += len(pcm)
+        while self.late and self.bytes >= self.late[0][0]:
+            self.results.put_nowait(self.late.pop(0)[1])
 
     async def finalize(self):
         if self.stall:
             return
         now = self.bytes / 32000
         text = self.texts.popleft() if self.texts else ""
-        words = [Word(w, now - 0.1, now) for w in text.split()]
-        self.results.put_nowait(SttResult(words, True, True))
+        end = min(now, self.spoke_until)
+        words = [Word(w, end - 0.1, end) for w in text.split()]
+        result = SttResult(words, True, True, now)
+        if self.delay:
+            self.late.append((self.bytes + self.delay * FRAME_BYTES, result))
+        else:
+            self.results.put_nowait(result)
 
     async def events(self):
         while True:
@@ -118,8 +129,25 @@ class FakeTts:
         pass
 
 
+class FakeScorer:
+    def __init__(self, value=0.9):
+        self.value = value
+        self.delay = 0.0
+        self.error = None
+        self.audio: list[int] = []  # samples scored, per call
+
+    def score(self, pcm):
+        self.audio.append(len(pcm))
+        time.sleep(self.delay)
+        if self.error:
+            raise self.error
+        return self.value
+
+
 class FakePlayback:
     def __init__(self):
+        self.gain = 1.0
+        self.clips: list[bytes] = []
         self.samples_played = 0
         self.audio = b""
         self.audio_after_flush = b""
@@ -128,7 +156,11 @@ class FakePlayback:
         self.on_first_audio = None
         self._first = True
 
+    def play_clip(self, pcm):
+        self.clips.append(pcm)
+
     def start_reply(self):
+        self.gain = 1.0
         self.samples_played = 0
         self._first = True
 
@@ -157,23 +189,39 @@ async def settle():
 
 
 class Driver:
-    def __init__(self, tmp_path, vad=None, **overrides):
+    def __init__(self, tmp_path, vad=None, scorer=None, **overrides):
         settings = Settings(
             _env_file=None, deepgram_api_key="x", groq_api_key="x", cartesia_api_key="x", **overrides
         )
         self.vad = vad or FakeVad()
         self.stt, self.llm, self.tts, self.playback = FakeStt(), FakeLlm(), FakeTts(), FakePlayback()
         self.sent: list[dict] = []
+        self.fed = 0  # frames
         self.log_path = tmp_path / "turns.jsonl"
         self.session = Session(
             settings, self.vad, self.stt, self.llm, self.tts, self.playback,
-            self.sent.append, TurnLog(str(self.log_path)),
+            self.sent.append, TurnLog(str(self.log_path)), scorer=scorer,
         )
         self.task = asyncio.create_task(self.session.run())
 
     async def _frames(self, probability, count):
         self.vad.script.extend([probability] * count)
+        self.fed += count
+        if probability > 0.5:
+            self.stt.spoke_until = self.fed * 0.032
         await self.session.feed_audio(bytes(FRAME_BYTES * count))
+        await settle()
+
+    async def live(self, probability, frames):
+        """One frame at a time, as a real call does, so replies can arrive mid-sound."""
+        for _ in range(frames):
+            self.vad.script.append(probability)
+            self.fed += 1
+            if probability > 0.5:
+                self.stt.spoke_until = self.fed * 0.032
+            await self.session.feed_audio(bytes(FRAME_BYTES))
+            for _ in range(5):
+                await asyncio.sleep(0)
         await settle()
 
     async def speak(self, frames):
@@ -181,6 +229,15 @@ class Driver:
 
     async def silence(self, frames):
         await self._frames(0.0, frames)
+
+    def hear(self, text):
+        """The recogniser reports words for the audio just sent."""
+        now = self.stt.bytes / 32000
+        words = [Word(w, now - 0.1, now) for w in text.split()]
+        self.stt.results.put_nowait(SttResult(words, False, False))
+
+    def decisions(self):
+        return [m["decision"] for m in self.of("turn_decision")]
 
     async def say(self, text):
         self.stt.queue(text)

@@ -24,7 +24,7 @@ async def make(tmp_path):
 
 
 async def speaking(d, text="hello"):
-    """A reply that is still playing, one second in."""
+    """A reply that is still playing, one second in. For tests that switch ducking off."""
     d.tts.words = WORDS
     d.playback.hold = True
     await d.say(text)
@@ -59,7 +59,7 @@ async def test_resume_discards_draft(make):
 
 
 async def test_barge_in_keeps_only_heard_words(make):
-    d = make()
+    d = make(duck_enabled=False)
     await speaking(d)
     await d.speak(6)
     assert d.playback.flushed and d.last() == "one two"
@@ -97,7 +97,7 @@ async def test_noise_without_words(make):
 
 
 async def test_late_tts_audio_after_barge_in_is_not_played(make):
-    d = make()
+    d = make(duck_enabled=False)
     d.tts.finish = False
     await speaking(d)
     await d.speak(6)
@@ -138,7 +138,7 @@ async def test_turn_is_logged_with_the_browser_timing(make):
     d = make()
     await d.say("hello")
     await d.session.client_message({"type": "client_timing", "turn_id": 1, "response_ms": 640})
-    await d.silence(40)  # past the window in which this turn could still prove a false end
+    await d.silence(55)  # past the window in which this turn could still prove a false end
     record = json.loads(d.log_path.read_text().splitlines()[0])
     assert record["response_ms"] == 640 and record["draft_used"] is True
     assert record["interrupted"] is False and record["false_end"] is False
@@ -172,7 +172,7 @@ async def test_false_end_after_a_finished_reply_is_still_logged(make):
 
 
 async def test_audio_already_queued_is_not_played_after_barge_in(make):
-    d = make()
+    d = make(duck_enabled=False)
     d.llm.tokens, d.llm.hang_after_tokens = ["Well hello there, "], True  # model still streaming
     await d.say("hello")
     d.tts.streams[0].emit(AudioChunk(b"\x01\x00"))  # the reply becomes audible

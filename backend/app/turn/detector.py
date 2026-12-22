@@ -24,15 +24,26 @@ class TurnDetector:
         self._end = ceil(end_silence_ms / self.FRAME_MS)
         self._sustain = ceil(barge_in_ms / self.FRAME_MS)
         self._min = ceil(min_speech_ms / self.FRAME_MS)
-        self._reset()
+        self.reset()
 
-    def _reset(self) -> None:
+    def reset(self) -> None:
+        """Forget the current utterance."""
         self._speaking = False
+        self._override: int | None = None  # end silence for the current pause
+        self._hold: int | None = None  # end silence until released, whatever is said
         self._heard = False  # any speech since the last reset
         self._started = False
         self._drafted = False
         self._speech = 0
         self._silence = 0
+
+    def set_end_silence(self, ms: int | None) -> None:
+        """Wait this long instead, for the current pause only. None restores the default."""
+        self._override = None if ms is None else ceil(ms / self.FRAME_MS)
+
+    def hold(self, ms: int | None) -> None:
+        """Keep the utterance open at least this long after speech, until released with None."""
+        self._hold = None if ms is None else ceil(ms / self.FRAME_MS)
 
     @property
     def speaking(self) -> bool:
@@ -47,6 +58,7 @@ class TurnDetector:
         events: list[Event] = []
         self._heard = True
         self._silence = 0
+        self._override = None
         self._speech += 1
         if self._drafted:
             self._drafted = False
@@ -67,7 +79,8 @@ class TurnDetector:
         if self._started and self._silence == self._draft:
             self._drafted = True
             events.append(Event.DRAFT_SILENCE)
-        if self._silence >= self._end:
+        end = self._end if self._override is None else self._override
+        if self._silence >= max(end, self._hold or 0):
             events.append(Event.END_OF_TURN if self._started else Event.NOISE)
-            self._reset()
+            self.reset()
         return events

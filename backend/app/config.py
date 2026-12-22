@@ -25,6 +25,26 @@ class Settings(BaseSettings):
     playback_buffer_ms: int = 100
     turn_log_path: str = "logs/turns.jsonl"
 
+    # Phase 2: turn-taking. Lists are given in .env as JSON, e.g. ["stop","wait"].
+    smart_turn_enabled: bool = True
+    smart_turn_model_path: str = "models/smart-turn-v3.2-cpu.onnx"
+    smart_turn_threshold: float = 0.5
+    smart_turn_timeout_ms: int = 100
+    finished_silence_ms: int = 200
+    unfinished_silence_ms: int = 1000
+    duck_enabled: bool = True
+    duck_gain: float = 0.2
+    duck_no_words_ms: int = 600
+    duck_max_speech_ms: int = 1000
+    stop_phrases: list[str] = ["stop", "wait", "hold on"]
+    listening_words: list[str] = ["mhm", "mm-hmm", "mm", "hmm", "yeah", "yep", "okay", "ok", "right", "uh-huh"]
+    backchannel_enabled: bool = True
+    backchannel_after_s: float = 4.0
+    backchannel_interval_s: float = 6.0
+    backchannel_gain: float = 0.5
+    cut_in_enabled: bool = True
+    cut_in_after_s: float = 30.0
+
 
 def load_settings(env_file: str | None = ".env") -> Settings:
     path = BACKEND_DIR / env_file if env_file else None

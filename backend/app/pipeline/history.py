@@ -27,8 +27,10 @@ class History:
             return self._turns.pop()["content"]
         return ""
 
-    def messages(self, pending_user: str | None = None) -> list[dict[str, str]]:
+    def messages(self, pending_user: str | None = None, instruction: str | None = None) -> list[dict[str, str]]:
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, *self._turns]
+        if instruction:  # before the user's words, so those stay the last message
+            messages.append({"role": "system", "content": instruction})
         if pending_user:
             messages.append({"role": "user", "content": pending_user})
         return messages

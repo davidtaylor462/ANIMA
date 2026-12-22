@@ -3,6 +3,7 @@ import { useResponseTimer } from './audio/useResponseTimer'
 import { Controls, type Phase } from './components/Controls'
 import { LatencyPanel } from './components/LatencyPanel'
 import { Transcript } from './components/Transcript'
+import { TurnPanel } from './components/TurnPanel'
 import { initial, sessionReducer } from './state/session'
 import { connect, type Connection } from './transport/connection'
 
@@ -21,7 +22,7 @@ export default function App() {
   const awaiting = useRef<number | null>(null)
   awaiting.current = state.awaiting
 
-  useResponseTimer(connection, (ms) => {
+  useResponseTimer(connection, state.awaiting, (ms) => {
     const turn = awaiting.current
     if (turn === null) return
     awaiting.current = null
@@ -70,7 +71,10 @@ export default function App() {
       )}
       <div className="grid gap-4 md:grid-cols-[1fr_20rem]">
         <Transcript lines={state.lines} />
-        <LatencyPanel state={state} />
+        <div className="space-y-4">
+          <TurnPanel decision={state.decision} />
+          <LatencyPanel state={state} />
+        </div>
       </div>
     </main>
   )

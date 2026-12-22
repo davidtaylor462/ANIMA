@@ -35,3 +35,29 @@ describe('sessionReducer', () => {
     expect([s.turns[2].stages?.turn_confirmed, s.falseTurnEnds, s.turnCount]).toEqual([320, 1, 3])
   })
 })
+
+describe('turn decisions', () => {
+  const decide = (decision: string, turn_id = 1) =>
+    ({ type: 'turn_decision', turn_id, decision, score: 0.9, silence_ms: 224 }) as ServerMessage
+
+  it('keeps the latest one', () => {
+    const s = [decide('unfinished'), decide('finished')].reduce(sessionReducer, initial)
+    expect(s.decision).toEqual({ decision: 'finished', score: 0.9, silenceMs: 224 })
+  })
+
+  it('awaits no response time for a turn that was not answered in the usual way', () => {
+    for (const decision of ['cut_in', 'after_cut_in', 'stop']) {
+      const s = [decide(decision), say('hi', true)].reduce(sessionReducer, initial)
+      expect(s.awaiting).toBeNull()
+    }
+    expect([decide('finished'), say('hi', true)].reduce(sessionReducer, initial).awaiting).toBe(1)
+  })
+})
+
+describe('a failed turn', () => {
+  it('stops awaiting its response time', () => {
+    const s = [say('hi', true), { type: 'error', stage: 'llm', message: 'no' } as ServerMessage]
+      .reduce(sessionReducer, initial)
+    expect(s.awaiting).toBeNull()
+  })
+})

@@ -1,3 +1,4 @@
+import numpy as np
 import asyncio
 
 from app.transport.playback import PlaybackTrack
@@ -32,3 +33,25 @@ async def test_drained_waits_until_audio_has_left():
     assert not waiter.done()
     await track.recv()
     await asyncio.wait_for(waiter, 1)
+
+
+async def test_gain_scales_the_reply_and_resets_with_the_next_one():
+    track = PlaybackTrack()
+    track.start_reply()
+    track.enqueue(np.full(960, 1000, np.int16).tobytes())
+    track.gain = 0.2
+    assert (await track.recv()).to_ndarray().max() == 200
+    track.start_reply()
+    assert track.gain == 1.0
+
+
+async def test_clip_is_heard_but_not_counted():
+    track = PlaybackTrack()
+    heard = []
+    track.on_first_audio = lambda: heard.append(True)
+    track.start_reply()
+    track.play_clip(np.full(1920, 500, np.int16).tobytes())
+    assert (await track.recv()).to_ndarray().max() == 500
+    assert track.samples_played == 0 and not heard
+    track.flush()
+    assert not (await track.recv()).to_ndarray().any()

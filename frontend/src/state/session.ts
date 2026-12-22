@@ -1,4 +1,4 @@
-import type { AgentState, Role, ServerMessage, Stages } from '../transport/events'
+import type { AgentState, Decision, Role, ServerMessage, Stages } from '../transport/events'
 
 export interface Line {
   role: Role
@@ -11,6 +11,14 @@ export interface Line {
 export interface Turn {
   stages?: Stages
   responseMs?: number
+  /** No response time to measure: a cut-in, what was said during one, or "stop". */
+  unmeasured?: boolean
+}
+
+export interface TurnDecision {
+  decision: Decision
+  score: number | null
+  silenceMs: number
 }
 
 export interface SessionState {
@@ -20,6 +28,7 @@ export interface SessionState {
   latestTurn: number | null
   /** The confirmed turn still waiting for the browser to hear its reply. */
   awaiting: number | null
+  decision: TurnDecision | null
   falseTurnEnds: number
   turnCount: number
   error: string | null
@@ -36,6 +45,7 @@ export const initial: SessionState = {
   turns: {},
   latestTurn: null,
   awaiting: null,
+  decision: null,
   falseTurnEnds: 0,
   turnCount: 0,
   error: null,
@@ -53,9 +63,19 @@ export function sessionReducer(state: SessionState, action: Action): SessionStat
     case 'state':
       return { ...state, status: action.value }
     case 'error':
-      return { ...state, error: `${action.stage}: ${action.message}` }
+      return { ...state, awaiting: null, error: `${action.stage}: ${action.message}` }
     case 'response_time':
       return { ...state, awaiting: null, turns: withTurn(state, action.turn_id, { responseMs: action.ms }) }
+    case 'turn_decision': {
+      const { turn_id: id, decision, score, silence_ms: silenceMs } = action
+      const unmeasured = ['cut_in', 'after_cut_in', 'stop'].includes(decision)
+      return {
+        ...state,
+        decision: { decision, score, silenceMs },
+        turns: unmeasured ? withTurn(state, id, { unmeasured }) : state.turns,
+        awaiting: unmeasured && state.awaiting === id ? null : state.awaiting,
+      }
+    }
     case 'timings':
       return {
         ...state,
@@ -76,7 +96,7 @@ export function sessionReducer(state: SessionState, action: Action): SessionStat
 
       const confirmed = role === 'user' && final
       const awaiting = confirmed
-        ? text ? turnId : state.awaiting === turnId ? null : state.awaiting
+        ? text ? (state.turns[turnId]?.unmeasured ? null : turnId) : state.awaiting === turnId ? null : state.awaiting
         : state.awaiting
       return { ...state, lines, awaiting, error: confirmed && text ? null : state.error }
     }

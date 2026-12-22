@@ -36,3 +36,23 @@ def test_detector_is_ready_for_the_next_turn():
     d = det()
     run(d, (0.9, 10), (0.0, 10))
     assert run(d, (0.9, 3)) == [E.SPEECH_START]
+
+
+def test_end_silence_can_be_changed_for_one_pause():
+    d = TurnDetector(150, 300, 180)
+
+    def frames(p, n):
+        return [e for _ in range(n) for e in d.feed(p)]
+
+    frames(0.9, 10)
+    d.set_end_silence(1000)
+    assert E.END_OF_TURN not in frames(0.0, 31)
+    assert frames(0.0, 1) == [E.END_OF_TURN]
+    frames(0.9, 10)
+    frames(0.0, 1)
+    d.set_end_silence(200)
+    assert E.END_OF_TURN in frames(0.0, 6)
+    frames(0.9, 10)
+    d.set_end_silence(1000)
+    frames(0.9, 1)  # speaking again drops the override
+    assert E.END_OF_TURN in frames(0.0, 10)

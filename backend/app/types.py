@@ -15,6 +15,7 @@ class SttResult:
     words: list[Word]
     is_final: bool
     from_finalize: bool
+    end: float = 0.0  # seconds of audio this result covers
 
 
 @dataclass(frozen=True)

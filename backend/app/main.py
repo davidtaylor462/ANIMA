@@ -12,6 +12,7 @@ from app.providers.stt import DeepgramStt
 from app.providers.tts import CartesiaTts
 from app.telemetry.turn_log import TurnLog
 from app.transport.peer import PeerManager
+from app.turn.smart_turn import SmartTurn
 from app.turn.vad import SileroVad
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
@@ -21,6 +22,22 @@ VAD_MODEL = BACKEND_DIR / "models" / "silero_vad.onnx"
 if not VAD_MODEL.exists():
     raise SystemExit("Voice detection model missing. Run: bash scripts/fetch_vad.sh")
 turn_log = TurnLog(str(BACKEND_DIR / settings.turn_log_path))
+
+
+def load_scorer() -> SmartTurn | None:
+    if not settings.smart_turn_enabled:
+        return None
+    try:
+        return SmartTurn(str(BACKEND_DIR / settings.smart_turn_model_path))
+    except Exception as error:
+        logging.getLogger(__name__).warning(
+            "Smart Turn unavailable (%s); waiting %d ms of silence instead. Run: bash scripts/fetch_smart_turn.sh",
+            type(error).__name__, settings.end_silence_ms,
+        )
+        return None
+
+
+scorer = load_scorer()
 
 
 def make_session(playback, send) -> Session:
@@ -33,6 +50,7 @@ def make_session(playback, send) -> Session:
         playback,
         send,
         turn_log,
+        scorer=scorer,
     )
 
 

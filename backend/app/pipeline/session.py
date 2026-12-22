@@ -4,15 +4,18 @@ import asyncio
 import logging
 from collections.abc import Callable
 from dataclasses import dataclass
+from math import ceil
 from time import monotonic
 
 import numpy as np
 
+from app.pipeline.backchannel import make_clips
 from app.pipeline.history import History, heard_text
 from app.pipeline.reply import Reply
 from app.pipeline.transcript import TranscriptBuffer
 from app.telemetry.turn_log import TurnLog, TurnTimer
 from app.turn.detector import Event, TurnDetector
+from app.turn.words import classify, commands_stop, only_stop
 from app.types import ProviderError
 
 log = logging.getLogger(__name__)
@@ -21,9 +24,15 @@ FRAME_BYTES = 1024  # 512 samples, 16 kHz s16
 FRAME_S = 0.032
 LEAD_S = 0.3  # words just before detected speech still belong to the turn
 FINALIZE_TIMEOUT_S = 1.0
-FALSE_END_WINDOW_S = 1.0
+FALSE_END_WINDOW_S = 1.3  # from the end of speech, so every setting is judged alike
+SCORE_WINDOW_BYTES = 8 * 32000
+OVERLAP_HOLD_MARGIN_MS = 500
+CUT_IN_INSTRUCTION = (
+    "The user has been talking for a while and you are choosing to cut in. In one short, kind sentence, "
+    "reflect one thing they said or ask one question about it."
+)
 DRAFT_BACKOFF_S = 60.0
-RECORD_HOLD_S = 1.2  # a turn's record waits until it can no longer prove a false end
+RECORD_HOLD_S = 1.6  # a turn's record waits until it can no longer prove a false end
 MAX_HOLD_S = 10.0  # longer rate limits drop the turn instead of going quiet
 FINALIZE = object()
 
@@ -41,20 +50,37 @@ class Turn:
     user_added: bool = False
     response_ms: int | None = None
     interrupted: bool = False
+    wordless: bool = False
     false_end: bool = False
     finished: bool = False
     logged: bool = False
+    speech_end_at: float = 0.0  # audio clock
+    score: float | None = None
+    decision: str = "silence"
+    cut_in: bool = False  # Anima took the floor: only stop words stop her
+    after_stop: bool = False  # opened by interrupting her
+
+
+@dataclass
+class Overlap:
+    """A sound made while Anima speaks, not yet judged."""
+
+    onset: float  # audio clock
+    since: float  # audio clock when she lowered her voice
 
 
 class Session:
-    def __init__(self, settings, vad, stt, llm, tts, playback, send: Callable[[dict], None], log_: TurnLog):
+    def __init__(self, settings, vad, stt, llm, tts, playback, send: Callable[[dict], None], log_: TurnLog, scorer=None):
         self.settings = settings
         self.history = History()
         self._vad, self._stt, self._llm, self._tts = vad, stt, llm, tts
         self._playback, self._send, self._log = playback, send, log_
+        self._scorer = scorer
         self._detector = TurnDetector(settings.draft_silence_ms, settings.end_silence_ms, settings.barge_in_ms)
         self._buffer = TranscriptBuffer()
-        self._finalized = asyncio.Event()
+        self._finalized = asyncio.Event()  # set whenever a final result arrives
+        self._covered = 0.0  # audio clock up to which words are final
+        self._speech_at = 0.0  # audio clock of the last speech frame
         self._outbox: asyncio.Queue = asyncio.Queue()  # audio and finalize requests, in order
         self._pending = b""
         self._frames = 0
@@ -72,6 +98,14 @@ class Session:
         self._no_draft_until = 0.0
         self._llm_blocked_until = 0.0
         self._background: set[asyncio.Task] = set()
+        self._recent = bytearray()  # the last seconds of audio, for scoring
+        self._silent_frames = 0
+        self._score_task: asyncio.Task | None = None
+        self._overlap: Overlap | None = None
+        self._waiting: Turn | None = None  # said during a cut-in, answered after it
+        self._clips: list[bytes] = []
+        self._clip_task: asyncio.Task | None = None
+        self._last_sound = float("-inf")
         playback.on_first_audio = self._first_audio
 
     # ---- input ----
@@ -87,15 +121,22 @@ class Session:
     def _frame(self, frame: np.ndarray) -> None:
         events = self._detector.feed(self._vad.probability(frame))
         self._frames += 1
+        self._recent += frame.tobytes()
+        del self._recent[:-SCORE_WINDOW_BYTES]
+        self._silent_frames = 0 if self._detector.speaking else self._silent_frames + 1
         if self._detector.speaking:
             self._speech_frames += 1
             self._last_speech = monotonic()
+            self._speech_at = self._frames * FRAME_S
         else:
             self._speech_frames = 0
         for event in events:
             self._handle(event)
+        if self._overlap and self._silent_frames == self._draft_frames:
+            self._outbox.put_nowait(FINALIZE)  # the sound stopped: ask for its words now
+        self._check_floor()
         turn = self._ended
-        if turn and turn.finished and turn.response_ms is not None:
+        if turn and turn.finished and turn.response_ms is not None and not self._overlap:
             if self._frames * FRAME_S - turn.end > RECORD_HOLD_S:
                 self._write(turn)
 
@@ -109,11 +150,15 @@ class Session:
 
     async def run(self) -> None:
         sender = asyncio.create_task(self._send_to_stt())
+        if self._scorer and self.settings.backchannel_enabled:
+            self._clip_task = asyncio.create_task(self._load_clips())
         try:
             async for result in self._stt.events():
                 self._buffer.add(result)
-                if result.from_finalize:
+                if result.is_final:
+                    self._covered = max(self._covered, result.end)
                     self._finalized.set()
+                self._check_floor()
                 if self._open:
                     text = self._buffer.text_since(self._open.start)
                     if text:
@@ -137,45 +182,230 @@ class Session:
 
     # ---- turn events ----
 
+    @property
+    def _draft_frames(self) -> int:
+        return ceil(self.settings.draft_silence_ms / (FRAME_S * 1000))
+
+    @property
+    def _holding(self) -> bool:
+        return self._answering is not None and self._answering.cut_in
+
     def _handle(self, event: Event) -> None:
         now = self._frames * FRAME_S
         onset = now - self._speech_frames * FRAME_S
         if event is Event.SPEECH_START:
-            if self._state == "listening" and not self._open:
+            if self._holding:
+                self._open_meanwhile(onset)
+            elif self._state == "listening" and not self._open and not self._overlap:
                 self._open_turn(onset)
         elif event is Event.SUSTAINED:
-            if self._state == "speaking":
-                self._interrupt()
-                self._open_turn(onset)
+            if self._holding:
+                self._open_meanwhile(onset)
+            elif self._overlap:
+                pass  # still the same sound, not yet judged
+            elif self._state == "speaking":
+                if not self.settings.duck_enabled:
+                    self._interrupt()
+                    self._open_turn(onset)
+                else:
+                    self._duck(onset)
             elif self._state == "thinking":
                 self._take_back(onset)
             elif not self._open:
                 self._open_turn(onset)
-        elif self._open is None:
-            return
-        elif event is Event.DRAFT_SILENCE:
-            self._open.speech_end = self._last_speech
-            if self.settings.draft_enabled and monotonic() >= self._no_draft_until:
-                self._open.draft_task = asyncio.create_task(self._draft(self._open))
         elif event is Event.SPEECH_RESUMED:
-            self._discard_draft(self._open)
-        elif event is Event.END_OF_TURN:
-            turn, self._open = self._open, None
-            turn.speech_end, turn.end = self._last_speech, now
-            self._ended = self._answering = turn
-            self._set_state("thinking")
-            self._answer = asyncio.create_task(self._respond(turn, monotonic()))
+            if self._open:
+                self._drop_score(self._open)
+                self._discard_draft(self._open)
+        elif event is Event.DRAFT_SILENCE:
+            if self._open:
+                self._short_pause(self._open, now)
+        elif self._overlap:  # only if the hold ran out before any judgement
+            self._unduck()
+        elif self._open:  # END_OF_TURN or NOISE
+            if self._holding:
+                self._open.speech_end, self._open.speech_end_at = self._last_speech, self._speech_at
+                self._open.end = now
+                self._waiting, self._open = self._open, None
+            elif event is Event.END_OF_TURN:
+                self._confirm(self._open, now)
 
     def _open_turn(self, onset: float, start: float | None = None) -> None:
         previous = self._ended
-        false_end = previous is not None and onset - previous.end <= FALSE_END_WINDOW_S
+        holding = self._holding  # carrying on over a cut-in is expected, not a false end
+        false_end = (
+            previous is not None and not holding and not previous.wordless and not previous.cut_in
+            and onset - previous.speech_end_at <= FALSE_END_WINDOW_S
+        )
         if false_end:
             self._false_ends += 1
             previous.false_end = True
-        if previous:
+        if previous and not holding:
             self._write(previous)
         self._turns += 1
         self._open = Turn(self._turns, onset - LEAD_S if start is None else start)
+
+    def _open_meanwhile(self, onset: float) -> None:
+        """The user carries on while Anima holds the floor: keep it for the next turn."""
+        if self._open:
+            return
+        if self._waiting:
+            self._open, self._waiting = self._waiting, None
+        else:
+            self._open_turn(onset, start=self._answering.end)
+
+    def _short_pause(self, turn: Turn, now: float) -> None:
+        turn.speech_end = self._last_speech
+        if self._holding:
+            return
+        talked = self._speech_at - turn.start - LEAD_S
+        if self.settings.cut_in_enabled and talked >= self.settings.cut_in_after_s and not self._answering:
+            turn.cut_in, turn.decision = True, "cut_in"
+            self._detector.reset()  # carrying on must count as new speech
+            self._confirm(turn, now)
+            return
+        if self.settings.draft_enabled and monotonic() >= self._no_draft_until:
+            turn.draft_task = asyncio.create_task(self._draft(turn))
+        if self._scorer and self.settings.smart_turn_enabled:
+            length = int(min(now - turn.start, 8.0) * 16000) * 2
+            audio = np.frombuffer(bytes(self._recent[-length:]), np.int16)
+            self._score_task = asyncio.create_task(self._score(turn, audio))
+
+    async def _score(self, turn: Turn, audio: np.ndarray) -> None:
+        """Sets how long this pause may last. Without an answer in time, the default stands."""
+        try:
+            score = await asyncio.wait_for(
+                asyncio.to_thread(self._scorer.score, audio), self.settings.smart_turn_timeout_ms / 1000
+            )
+        except TimeoutError:
+            log.warning("turn scoring took too long")
+            return
+        except Exception:
+            log.exception("turn scoring failed")
+            return
+        if self._open is not turn or self._detector.speaking:
+            return
+        finished = score > self.settings.smart_turn_threshold
+        turn.score, turn.decision = round(score, 2), "finished" if finished else "unfinished"
+        self._detector.set_end_silence(
+            self.settings.finished_silence_ms if finished else self.settings.unfinished_silence_ms
+        )
+        if not finished:
+            self._listening_sound(turn)
+
+    def _drop_score(self, turn: Turn) -> None:
+        if self._score_task:
+            self._score_task.cancel()
+            self._score_task = None
+        turn.score, turn.decision = None, "silence"
+
+    def _confirm(self, turn: Turn, now: float) -> None:
+        turn.speech_end, turn.speech_end_at, turn.end = self._last_speech, self._speech_at, now
+        self._open = None
+        if self._score_task:
+            self._score_task.cancel()
+            self._score_task = None
+        self._answer_turn(turn)
+
+    def _answer_turn(self, turn: Turn) -> None:
+        if self._ended and self._ended is not turn:
+            self._write(self._ended)
+        self._ended = self._answering = turn
+        self._decision(turn, turn.decision)
+        self._set_state("thinking")
+        self._answer = asyncio.create_task(self._respond(turn, monotonic()))
+
+    # ---- sounds while Anima speaks ----
+
+    def _duck(self, onset: float) -> None:
+        self._overlap = Overlap(onset, self._frames * FRAME_S)
+        self._playback.gain = self.settings.duck_gain
+        # Keep the detector on this sound until it has been judged: the recogniser may be slow.
+        longest = max(FINALIZE_TIMEOUT_S * 1000, self.settings.duck_no_words_ms)
+        self._detector.hold(longest + OVERLAP_HOLD_MARGIN_MS)
+
+    def _unduck(self) -> None:
+        self._overlap = None
+        self._playback.gain = 1.0
+        self._detector.hold(None)
+        self._buffer.clear_before(self._frames * FRAME_S)  # "mhm" is not part of the next turn
+
+    def _check_floor(self) -> None:
+        """Judge a sound made over a reply: is the user taking the floor?"""
+        stop, listening = self.settings.stop_phrases, self.settings.listening_words
+        if self._holding:
+            if commands_stop(self._buffer.text_since(self._answering.end), stop, listening):
+                self._stop_cut_in()
+            return
+        overlap = self._overlap
+        if not overlap:
+            return
+        kind = classify(self._buffer.text_since(overlap.onset - LEAD_S), stop, listening)
+        silent_s = self._silent_frames * FRAME_S
+        ended = self._silent_frames >= self._draft_frames
+        no_words_s = self.settings.duck_no_words_ms / 1000
+        # The recogniser lags: final words must reach the end of the sound, or time runs out.
+        covered = self._covered >= self._speech_at - 0.1
+        if kind in ("stop", "other"):
+            self._yield_floor(overlap, kind)
+        elif self._speech_at - overlap.onset > self.settings.duck_max_speech_ms / 1000:
+            self._yield_floor(overlap, kind)
+        elif not ended:
+            return
+        elif kind == "listening":
+            if covered or silent_s >= FINALIZE_TIMEOUT_S:
+                self._unduck()
+        elif silent_s >= no_words_s or (covered and self._frames * FRAME_S - overlap.since >= no_words_s):
+            self._unduck()
+
+    def _yield_floor(self, overlap: Overlap, kind: str) -> None:
+        self._overlap = None
+        self._playback.gain = 1.0
+        if self._state == "speaking" and self._answering:
+            self._interrupt()
+        if not self._open and not self._answering:
+            self._open_turn(overlap.onset)
+            self._open.after_stop = True
+        self._detector.hold(None)
+
+    def _stop_cut_in(self) -> None:
+        turn = self._answering
+        if turn.reply:
+            self._interrupt()
+        else:  # nothing said yet
+            self._stop_answer()
+            turn.finished = True
+            self._set_state("listening")
+        if self._waiting and not self._open:
+            self._open, self._waiting = self._waiting, None
+        elif not self._open:
+            self._turns += 1
+            self._open = Turn(self._turns, turn.end)
+        self._open.after_stop = True
+        if not self._detector.speaking and self._silent_frames >= self._draft_frames:
+            self._confirm(self._open, self._frames * FRAME_S)
+
+    # ---- listening sounds ----
+
+    async def _load_clips(self) -> None:
+        try:
+            clips = await make_clips(self._tts)
+            gain = self.settings.backchannel_gain
+            self._clips = [(np.frombuffer(c, np.int16) * gain).astype(np.int16).tobytes() for c in clips]
+        except ProviderError as error:
+            log.warning("no listening sounds: %s", error.message)
+
+    def _listening_sound(self, turn: Turn) -> None:
+        now = self._frames * FRAME_S
+        if (
+            not self._clips or not self.settings.backchannel_enabled
+            or self._speech_at - turn.start - LEAD_S < self.settings.backchannel_after_s
+            or now - self._last_sound < self.settings.backchannel_interval_s
+        ):
+            return
+        self._last_sound = now
+        self._playback.play_clip(self._clips[0])
+        self._decision(turn, "listening_sound")
 
     def _take_back(self, onset: float) -> None:
         """Speech resumed before any reply was audible: answer the whole utterance once."""
@@ -215,16 +445,22 @@ class Session:
     # ---- replies ----
 
     async def _final_text(self, turn: Turn) -> str:
-        self._finalized.clear()
+        # Done once final words cover the speech: Deepgram need not answer a Finalize,
+        # and an answer to an earlier one must not end this wait.
+        target = self._speech_at - 0.1
         self._outbox.put_nowait(FINALIZE)
         try:
-            await asyncio.wait_for(self._finalized.wait(), FINALIZE_TIMEOUT_S)
+            async with asyncio.timeout(FINALIZE_TIMEOUT_S):
+                while self._covered < target:
+                    self._finalized.clear()
+                    await self._finalized.wait()
         except TimeoutError:
             log.warning("no final transcript within %.1fs; using what arrived", FINALIZE_TIMEOUT_S)
         return self._buffer.text_since(turn.start)
 
     def _new_reply(self, turn: Turn, text: str) -> Reply:
-        reply = Reply(self._llm, self._tts, self.history.messages(text), TurnTimer(turn.id, turn.speech_end))
+        messages = self.history.messages(text, CUT_IN_INSTRUCTION if turn.cut_in else None)
+        reply = Reply(self._llm, self._tts, messages, TurnTimer(turn.id, turn.speech_end))
         reply.on_text = lambda words: self._reply_text(turn, reply, words)
         reply.start()
         reply.task.add_done_callback(self._note_rate_limit)
@@ -232,7 +468,8 @@ class Session:
 
     async def _draft(self, turn: Turn) -> str:
         text = await self._final_text(turn)
-        if text and monotonic() >= self._llm_blocked_until:
+        stop_only = turn.after_stop and only_stop(text, self.settings.stop_phrases)
+        if text and not stop_only and monotonic() >= self._llm_blocked_until:
             turn.draft = self._new_reply(turn, text)
         return text
 
@@ -251,6 +488,15 @@ class Session:
             if not text:
                 self._discard_draft(turn)
                 self._buffer.clear_before(turn.end)
+                turn.wordless = True
+                self._done(turn)
+                return
+            if turn.after_stop and only_stop(text, self.settings.stop_phrases):
+                self._discard_draft(turn)  # "stop" asks for quiet, not for an answer
+                self._decision(turn, "stop")
+                self._transcript("user", turn.id, text, final=True)
+                self._buffer.clear_before(turn.end)
+                turn.wordless = True
                 self._done(turn)
                 return
             self.history.add_user(text)
@@ -301,6 +547,10 @@ class Session:
         turn.finished = True
         self._answering = None
         self._set_state("listening")
+        waiting, self._waiting = self._waiting, None
+        if waiting:
+            waiting.decision = "after_cut_in"
+            self._answer_turn(waiting)
 
     def _first_audio(self) -> None:
         turn = self._answering
@@ -341,6 +591,13 @@ class Session:
                 "false_turn_ends": self._false_ends, "turns": self._replied,
             })
 
+    def _decision(self, turn: Turn, decision: str) -> None:
+        silence = self._frames * FRAME_S - (self._speech_at if self._open is turn else turn.speech_end_at)
+        self._send({
+            "type": "turn_decision", "turn_id": turn.id, "decision": decision,
+            "score": turn.score, "silence_ms": round(silence * 1000),
+        })
+
     def _error(self, error: ProviderError) -> None:
         log.warning("%s: %s", error.stage, error.message)
         self._send({"type": "error", "stage": error.stage, "message": error.message})
@@ -352,6 +609,8 @@ class Session:
         self._spawn(self._log.write({
             "turn_id": turn.id, "stages": turn.reply.timer.stages(), "response_ms": turn.response_ms,
             "interrupted": turn.interrupted, "false_end": turn.false_end, "draft_used": turn.draft_used,
+            "smart_turn": bool(self._scorer and self.settings.smart_turn_enabled),
+            "decision": turn.decision, "score": turn.score,
         }))
 
     def _spawn(self, coroutine) -> None:
@@ -360,6 +619,11 @@ class Session:
         task.add_done_callback(self._background.discard)
 
     async def close(self) -> None:
+        if self._clip_task:
+            self._clip_task.cancel()
+        if self._score_task:
+            self._score_task.cancel()
+        self._overlap = self._waiting = None
         if self._open:
             self._discard_draft(self._open)
             self._open = None

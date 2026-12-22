@@ -1,6 +1,6 @@
 # ANIMA
 
-A voice companion you can interrupt. Phase 1: a full-duplex voice loop in the browser with a live, honest latency display.
+A voice companion you can interrupt. Phases 1 and 2: a full-duplex voice loop in the browser with smarter turn-taking and a live, honest latency display.
 
 ```text
 browser ⇄ WebRTC ⇄ Python server
@@ -9,8 +9,11 @@ browser ⇄ WebRTC ⇄ Python server
   speaker ◀─────── Cartesia (speech) ◀─ Groq (model)
 ```
 
-- **Early drafts.** After 150 ms of silence the reply is already being generated; it is released only once 300 ms confirms you stopped, and discarded if you carry on.
-- **Barge-in.** 180 ms of speech stops the reply, and its history keeps only the words you actually heard.
+- **Early drafts.** After 150 ms of silence the reply is already being generated; it is released only once the turn is confirmed, and discarded if you carry on.
+- **Smart Turn.** A local model ([Smart Turn v3.2](https://github.com/pipecat-ai/smart-turn), BSD-2) judges from the audio whether you have finished: yes confirms at 200 ms of silence, no waits up to 1000 ms. Without it the wait is 300 ms.
+- **Barge-in with manners.** At 180 ms of your voice Anima lowers hers. "Stop", "wait" or "hold on" silence her; "mhm" or "yeah" let her carry on, as does a cough; other words, or more than 1 s of speech, take the turn. History keeps only the words you heard.
+- **Listening sounds.** After 4 s of talking, a mid-thought pause may get a quiet "mm-hmm".
+- **Cutting in.** After 30 s without a finished-sounding pause she interjects once; only a stop word stops her then.
 - **Take-back.** If you resume before any reply is audible, you get one answer to the whole sentence.
 
 ## Run it
@@ -20,7 +23,8 @@ Needs Python 3.12 with [uv](https://docs.astral.sh/uv/), Node 24, and API keys f
 ```bash
 cd backend
 uv sync
-bash scripts/fetch_vad.sh      # downloads the voice detection model
+bash scripts/fetch_vad.sh         # downloads the voice detection model
+bash scripts/fetch_smart_turn.sh  # downloads the end-of-turn model
 cp .env.example .env           # then fill in the three keys
 uv run uvicorn app.main:app --port 8000
 ```
@@ -31,7 +35,7 @@ npm install
 npm run dev                    # open http://localhost:5173 in Chrome
 ```
 
-Settings such as `END_SILENCE_MS`, `DRAFT_ENABLED` or `LLM_MODEL` can be set in `backend/.env`; see [config.py](backend/app/config.py).
+Settings such as `SMART_TURN_ENABLED`, `CUT_IN_ENABLED`, `END_SILENCE_MS` or `LLM_MODEL` can be set in `backend/.env`; see [config.py](backend/app/config.py).
 
 ## Tests
 
@@ -48,6 +52,14 @@ The headline number is taken in the browser on one clock: from the last moment t
 
 **Measured results with the real providers: not yet measured.**
 
+A **false turn end** is you resuming within 1.3 s of the end of your speech after the turn was confirmed. Set `SMART_TURN_ENABLED=false` to compare with silence alone.
+
+To check Smart Turn on your own voice, put 16 kHz mono WAV files in `recordings/finished/` and `recordings/unfinished/`, then:
+
+```bash
+cd backend && uv run python scripts/score_recordings.py ../recordings
+```
+
 ## Limits
 
-Localhost only, English only, one conversation at a time. A long cough or other noise also stops a reply.
+Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her.

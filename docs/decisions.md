@@ -1,0 +1,54 @@
+# Decisions and open items
+
+Judgement calls made while building Phases 1 and 2, with what each costs if wrong, and the review points left for later.
+
+## Phase 1: calls made
+
+- stay on main, no commits or branches (user instruction overrides skill) — final review reads the working tree — cost if wrong: none
+- plan text is verbatim in context, so per-task briefs are not re-read — cost if wrong: a detail drifts; final review checks against the plan
+- create the TurnTimer at DRAFT_SILENCE and pass it to the draft — cost if wrong: breakdown misses early stages
+- write the record when the reply has ended and client_timing is in, else at next turn or close — cost if wrong: log written slightly later
+- Cartesia's expired-context error shape is undocumented, so a new context is started proactively after 0.8 s without audio instead of on error — cost if wrong: a seam in speech, or words lost if expiry differs
+- audio dropped during a Deepgram outage still advances the adapter's clock, else later words would be filtered as old — cost if wrong: none seen
+- a turn's log record is written 1.2 s of audio after the turn (not on client_timing), so a late false end is recorded; a rate limit longer than 10 s drops the turn with a message instead of waiting — cost if wrong: log lags; a turn is dropped that could have waited
+- an empty transcript message removes a taken-back turn's lines from the screen — cost if wrong: a duplicated line
+- Deepgram 4xx (except 429) ends recognition for the session — retrying a bad key cannot help — cost if wrong: a reload is needed after a transient 4xx
+- a cough may still show "thinking" for up to 1 s when Deepgram sends no reply — ending earlier risks cutting real words — cost if wrong: a visible pause
+- no-auth /offer, free-tier limits, speaker self-interrupt, Groq stream params left to the live run — declined by reviewer, stand — cost if wrong: found at Task 9
+
+## Phase 1: left for later
+
+- a very short "yes" spoken over the reply's tail opens no turn
+- empty model output is silent and counted as a reply
+- a failed draft is reused instead of retried
+- Cartesia rollover on the final empty send may open an empty context
+- Cartesia socket loss waits out the timeout
+- Cartesia error text uses title only
+- shutdown hardening; silent death of run()/sender tasks
+- stale grey lines after wordless or failed turns
+- odd-length audio chunk would misalign playback
+- one loud frame cancels a draft
+- keys not SecretStr, "Nothing was heard." wording, no max tokens, cold first turn, background-tab timer
+
+## Phase 2: calls made
+
+- stay on main, no commits (user instruction) — cost if wrong: none
+- "approved, please implement plan" read as design approval + write the plan and execute it Native without a second plan approval — cost if wrong: rework of plan choices
+- an utterance that is only stop words and interrupted her is not answered — "stop" asks for quiet — cost if wrong: a wanted reply to "wait" is missing
+- stop words are matched anywhere in what is said over her, also during a cut-in — design table says "heard", — cost if wrong: "we can't stop now" silences her
+- the detector is held on an overlapping sound for at least 1000 ms so it can be judged — cost if wrong: none seen
+- a cough may still take up to 600 ms before volume returns — spec value
+- resuming after a cut-in turn is not counted as a false end — carrying on is expected there — cost if wrong: count slightly low
+- cut-in, answers to what was said during it, and stops have no browser response time — nothing honest to measure — cost if wrong: fewer samples
+- a cough's volume returns up to ~0.8 s after it ends when the recogniser sends nothing (spec says 600 ms) — judging earlier drops real words — cost if wrong: a slightly long dip
+- "yes" is not added to the listening words — it often answers a question — cost if wrong: "yes" over her stops her
+- with slow interim results a real interruption hears her at 20% for up to 1 s before she stops — spec design — cost if wrong: feels sluggish
+
+## Phase 2: left for later
+
+- stop-only utterance is answered when ducking is off
+- stop turns briefly show "thinking" before "stop"
+- a noise blip right as a cut-in is stopped can leave a turn open
+- a cough while she is thinking can still count as a false end
+- hard-coded threshold/model path in score_recordings.py; hold and false-end windows are constants, not settings
+- a connection accepted then closed by Deepgram gets no backoff

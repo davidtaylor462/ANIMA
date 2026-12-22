@@ -20,8 +20,10 @@ class PlaybackTrack(MediaStreamTrack):
     def __init__(self):
         super().__init__()
         self.samples_played = 0
+        self.gain = 1.0
         self.on_first_audio: Callable[[], None] | None = None
         self._queue = bytearray()
+        self._clip = bytearray()  # listening sounds: heard, never counted as the reply
         self._empty = asyncio.Event()
         self._empty.set()
         self._first = False
@@ -31,6 +33,7 @@ class PlaybackTrack(MediaStreamTrack):
     def start_reply(self) -> None:
         self.flush()
         self.samples_played = 0
+        self.gain = 1.0
         self._first = True
 
     def enqueue(self, pcm: bytes) -> None:
@@ -38,11 +41,15 @@ class PlaybackTrack(MediaStreamTrack):
             self._queue += pcm
             self._empty.clear()
 
+    def play_clip(self, pcm: bytes) -> None:
+        self._clip = bytearray(pcm)
+
     def finish_reply(self) -> None:
         pass  # drained() already covers it: the queue empties once everything has left
 
     def flush(self) -> None:
         self._queue.clear()
+        self._clip.clear()
         self._empty.set()
 
     async def drained(self) -> None:
@@ -65,8 +72,13 @@ class PlaybackTrack(MediaStreamTrack):
                     self.on_first_audio()
         if not self._queue:
             self._empty.set()
+        if not chunk and self._clip:
+            chunk = bytes(self._clip[:FRAME_BYTES])
+            del self._clip[:FRAME_BYTES]
 
         samples = np.frombuffer(chunk.ljust(FRAME_BYTES, b"\0"), np.int16).reshape(1, -1)
+        if self.gain != 1.0:
+            samples = (samples * self.gain).astype(np.int16)
         frame = av.AudioFrame.from_ndarray(samples, format="s16", layout="mono")
         frame.sample_rate = SAMPLE_RATE
         frame.pts = self._pts
