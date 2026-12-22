@@ -45,6 +45,10 @@ class Settings(BaseSettings):
     cut_in_enabled: bool = True
     cut_in_after_s: float = 30.0
 
+    # Phase 3: mood. The rating uses its own model so it does not share the reply model's limits.
+    emotion_enabled: bool = True
+    rating_model: str = "openai/gpt-oss-120b"
+
 
 def load_settings(env_file: str | None = ".env") -> Settings:
     path = BACKEND_DIR / env_file if env_file else None

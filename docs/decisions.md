@@ -1,6 +1,6 @@
 # Decisions and open items
 
-Judgement calls made while building Phases 1 and 2, with what each costs if wrong, and the review points left for later.
+Judgement calls made while building Phases 1 to 3, with what each costs if wrong, and the review points left for later.
 
 ## Phase 1: calls made
 
@@ -52,3 +52,23 @@ Judgement calls made while building Phases 1 and 2, with what each costs if wron
 - a cough while she is thinking can still count as a false end
 - hard-coded threshold/model path in score_recordings.py; hold and false-end windows are constants, not settings
 - a connection accepted then closed by Deepgram gets no backoff
+
+## Phase 3: calls made
+
+- rating model defaults to openai/gpt-oss-120b with JSON output — Groq docs refused fetches, unverified — cost if wrong: ratings fail quietly, mood moves only by voice and face
+- rating is requested once the transcript is final, not at draft time — drafts are often discarded and limits are tight — cost if wrong: mood arrives later
+- words rating pulls for 3 s, then the mood drifts home — gives inertia — cost if wrong: tuning
+- voice is measured only from the user's own turns, not sounds over her reply — echo — cost if wrong: misses raised voice when interrupting
+- ratings pause at least 60 s after a 429 — cost if wrong: stale mood
+- crossing baseline is always the slow way: a mood recovers home before it can swing the other way — cost if wrong: an apology feels slow to land
+- face cannot speed recovery past baseline — same rule — cost if wrong: smiling feels weak after an insult
+- mood thresholds sit evenly around the baseline (±0.2, ±0.5) — cost if wrong: tuning
+- word ratings stop for the session on 401/403/404, or three rejected requests in a row, and the panel says so — cost if wrong: a reload is needed
+
+## Phase 3: left for later
+
+- a face message with an absurdly large integer raises in the channel handler instead of being ignored
+- a taken-back sentence whose first half was already rated counts twice towards affinity
+- voice reading is weak: browser automatic gain control flattens loudness, faster speech reads as noise, a quiet mic loses pitch
+- an error inside the face-tracking timer repeats with no note
+- `excited` is outside Cartesia's primary emotions and needs a live check

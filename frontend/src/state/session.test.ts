@@ -61,3 +61,12 @@ describe('a failed turn', () => {
     expect(s.awaiting).toBeNull()
   })
 })
+
+describe('mood', () => {
+  it('keeps the latest mood', () => {
+    const s = sessionReducer(initial, {
+      type: 'mood', pleasure: -0.4, arousal: 0.1, dominance: 0, affinity: 0.25, moved_by: 'words',
+    } as ServerMessage)
+    expect(s.mood).toEqual({ pleasure: -0.4, arousal: 0.1, dominance: 0, affinity: 0.25, movedBy: 'words' })
+  })
+})

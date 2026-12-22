@@ -9,9 +9,10 @@ from app.types import AudioChunk, Llm, Tts, TtsDone, Word, WordTimes
 class Reply:
     """One answer: model to clauses to speech. Audio is held until release()."""
 
-    def __init__(self, llm: Llm, tts: Tts, messages: list[dict[str, str]], timer: TurnTimer):
+    def __init__(self, llm: Llm, tts: Tts, messages: list[dict[str, str]], timer: TurnTimer, style: dict | None = None):
         self._llm, self._tts, self._messages = llm, tts, messages
         self.timer = timer
+        self._style = style  # how to say it
         self.user_text = messages[-1]["content"]
         self.words: list[Word] = []
         self.full_text = ""
@@ -53,7 +54,7 @@ class Reply:
     async def _speak(self, text: str, last: bool, speech: asyncio.Task | None) -> asyncio.Task:
         self.timer.mark("first_clause")
         if self._stream is None:
-            self._stream = await self._tts.open()
+            self._stream = await self._tts.open(self._style)
         await self._stream.send(text, last)
         if self.on_text:
             self.on_text(self.full_text)

@@ -21,8 +21,9 @@ CONTEXT_IDLE_LIMIT_S = 0.8
 class CartesiaStream:
     """One reply's speech. Usually one Cartesia context; more if it went idle."""
 
-    def __init__(self, tts: "CartesiaTts"):
+    def __init__(self, tts: "CartesiaTts", style: dict | None = None):
         self._tts = tts
+        self._style = {"generation_config": style} if style else {}
         self.queue: asyncio.Queue = asyncio.Queue()
         self.offsets: dict[str, float] = {}  # context id -> seconds of audio before it
         self.context_id = ""
@@ -43,7 +44,7 @@ class CartesiaStream:
             "model_id": self._tts.model, "transcript": text, "voice": {"id": self._tts.voice_id},
             "output_format": {"container": "raw", "encoding": "pcm_s16le", "sample_rate": SAMPLE_RATE},
             "language": "en", "context_id": self.context_id, "continue": not last,
-            "add_timestamps": True, "max_buffer_delay_ms": 0,
+            "add_timestamps": True, "max_buffer_delay_ms": 0, **self._style,
         })
 
     async def events(self) -> AsyncIterator[AudioChunk | WordTimes | TtsDone]:
@@ -93,9 +94,9 @@ class CartesiaTts:
                 self._reader = asyncio.create_task(self._read(self._socket))
             return self._socket
 
-    async def open(self) -> CartesiaStream:
+    async def open(self, style: dict | None = None) -> CartesiaStream:
         await self._ensure_socket()
-        return CartesiaStream(self)
+        return CartesiaStream(self, style)
 
     async def send(self, message: dict) -> None:
         for _ in range(2):

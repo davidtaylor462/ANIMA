@@ -6,6 +6,7 @@ from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel
 
 from app.config import BACKEND_DIR, load_settings
+from app.emotion.rater import GroqRater
 from app.pipeline.session import Session
 from app.providers.llm import GroqLlm
 from app.providers.stt import DeepgramStt
@@ -51,6 +52,7 @@ def make_session(playback, send) -> Session:
         send,
         turn_log,
         scorer=scorer,
+        rater=GroqRater(settings.groq_api_key, settings.rating_model) if settings.emotion_enabled else None,
     )
 
 

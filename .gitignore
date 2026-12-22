@@ -10,3 +10,5 @@ dist/
 .DS_Store
 .superpowers/
 recordings/
+frontend/public/models/
+frontend/public/wasm/

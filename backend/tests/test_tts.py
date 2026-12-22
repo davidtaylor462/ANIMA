@@ -108,3 +108,16 @@ async def test_tts_error_message_raises():
         await take(stream.events(), 1)
     assert raised.value.stage == "tts" and "Bad voice" in raised.value.message
     await tts.close()
+
+
+async def test_style_goes_with_every_message_of_the_reply():
+    socket = FakeSocket()
+    tts = CartesiaTts("k", "m", "v", "1", connect=FakeConnect(socket))
+    styled = await tts.open({"emotion": "sad", "speed": 0.9})
+    await styled.send("a", False)
+    await styled.send("b", True)
+    plain = await tts.open()
+    await plain.send("c", True)
+    sent = socket.sent_json
+    assert [m.get("generation_config") for m in sent] == [{"emotion": "sad", "speed": 0.9}] * 2 + [None]
+    await tts.close()

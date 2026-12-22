@@ -1,6 +1,6 @@
 # ANIMA
 
-A voice companion you can interrupt. Phases 1 and 2: a full-duplex voice loop in the browser with smarter turn-taking and a live, honest latency display.
+A voice companion you can interrupt. Phases 1 to 3: a full-duplex voice loop in the browser with smarter turn-taking, a mood that shapes the replies, and a live, honest latency display.
 
 ```text
 browser ⇄ WebRTC ⇄ Python server
@@ -14,6 +14,7 @@ browser ⇄ WebRTC ⇄ Python server
 - **Barge-in with manners.** At 180 ms of your voice Anima lowers hers. "Stop", "wait" or "hold on" silence her; "mhm" or "yeah" let her carry on, as does a cough; other words, or more than 1 s of speech, take the turn. History keeps only the words you heard.
 - **Listening sounds.** After 4 s of talking, a mid-thought pause may get a quiet "mm-hmm".
 - **Cutting in.** After 30 s without a finished-sounding pause she interjects once; only a stop word stops her then.
+- **Mood.** Pleasure, arousal, dominance and affinity react fast and take about 30 s to get half-way back. Your words (rated by a second model, beside the reply), your loudness and pitch, and, if you switch it on, your facial expression move it. It colours the wording, the voice (emotion and speed) and how soon she cuts in. The words rating applies from the next reply.
 - **Take-back.** If you resume before any reply is audible, you get one answer to the whole sentence.
 
 ## Run it
@@ -32,6 +33,7 @@ uv run uvicorn app.main:app --port 8000
 ```bash
 cd frontend
 npm install
+bash scripts/fetch_face.sh        # face tracking files, only needed for the camera
 npm run dev                    # open http://localhost:5173 in Chrome
 ```
 
@@ -59,6 +61,19 @@ To check Smart Turn on your own voice, put 16 kHz mono WAV files in `recordings/
 ```bash
 cd backend && uv run python scripts/score_recordings.py ../recordings
 ```
+
+## Mood: live checklist
+
+Not yet verified with the real services. With the server running:
+
+1. Say something kind, then something hurtful. Pleasure should fall by the next reply and still be less than half recovered 20 s later. A kind sentence should not undo it at once.
+2. Listen for the difference between a cheerful and a low reply. If there is none, set `TTS_VOICE_ID` to an emotive Cartesia voice. Check the log for errors about `excited`.
+3. Switch the camera on, smile, then frown. The panel should move.
+4. Speak louder and higher than usual for a few sentences, then quietly. Arousal should move a little; the browser's automatic gain control dampens loudness.
+5. Check the server log for failed mood ratings (`RATING_MODEL`).
+6. Repeat a conversation with `EMOTION_ENABLED=false` and compare median response times.
+
+Your camera picture never leaves the browser; two numbers per half second do.
 
 ## Limits
 

@@ -34,11 +34,17 @@ class TtsDone:
 
 
 class ProviderError(Exception):
-    def __init__(self, stage: str, message: str, retry_after: float | None = None):
+    def __init__(self, stage: str, message: str, retry_after: float | None = None, status: int | None = None):
         super().__init__(message)
+        self.status = status  # HTTP status, when the provider answered with one
         self.stage = stage
         self.message = message
         self.retry_after = retry_after
+
+    @property
+    def fatal(self) -> bool:
+        """The key or the model is wrong: asking again cannot help."""
+        return self.status in (401, 403, 404)
 
 
 class Stt(Protocol):
@@ -59,5 +65,5 @@ class TtsStream(Protocol):
 
 
 class Tts(Protocol):
-    async def open(self) -> TtsStream: ...
+    async def open(self, style: dict | None = None) -> TtsStream: ...
     async def close(self) -> None: ...

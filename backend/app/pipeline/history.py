@@ -22,6 +22,9 @@ class History:
         if text:
             self._turns.append({"role": "assistant", "content": text})
 
+    def last_reply(self) -> str:
+        return next((t["content"] for t in reversed(self._turns) if t["role"] == "assistant"), "")
+
     def pop_user(self) -> str:
         if self._turns and self._turns[-1]["role"] == "user":
             return self._turns.pop()["content"]

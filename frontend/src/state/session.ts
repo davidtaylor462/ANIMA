@@ -21,6 +21,15 @@ export interface TurnDecision {
   silenceMs: number
 }
 
+export interface Mood {
+  pleasure: number
+  arousal: number
+  dominance: number
+  affinity: number
+  movedBy: string
+  note?: string
+}
+
 export interface SessionState {
   status: AgentState
   lines: Line[]
@@ -29,6 +38,7 @@ export interface SessionState {
   /** The confirmed turn still waiting for the browser to hear its reply. */
   awaiting: number | null
   decision: TurnDecision | null
+  mood: Mood | null
   falseTurnEnds: number
   turnCount: number
   error: string | null
@@ -46,6 +56,7 @@ export const initial: SessionState = {
   latestTurn: null,
   awaiting: null,
   decision: null,
+  mood: null,
   falseTurnEnds: 0,
   turnCount: 0,
   error: null,
@@ -75,6 +86,10 @@ export function sessionReducer(state: SessionState, action: Action): SessionStat
         turns: unmeasured ? withTurn(state, id, { unmeasured }) : state.turns,
         awaiting: unmeasured && state.awaiting === id ? null : state.awaiting,
       }
+    }
+    case 'mood': {
+      const { pleasure, arousal, dominance, affinity, moved_by: movedBy, note } = action
+      return { ...state, mood: { pleasure, arousal, dominance, affinity, movedBy, ...(note ? { note } : {}) } }
     }
     case 'timings':
       return {

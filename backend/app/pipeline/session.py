@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 from collections.abc import Callable
 from dataclasses import dataclass
 from math import ceil
@@ -9,6 +10,9 @@ from time import monotonic
 
 import numpy as np
 
+from app.emotion.outputs import cut_in_after, describe, style
+from app.emotion.state import TICK_S, Mood
+from app.emotion.voice import VoiceMeter
 from app.pipeline.backchannel import make_clips
 from app.pipeline.history import History, heard_text
 from app.pipeline.reply import Reply
@@ -32,6 +36,9 @@ CUT_IN_INSTRUCTION = (
     "reflect one thing they said or ask one question about it."
 )
 DRAFT_BACKOFF_S = 60.0
+RATING_BACKOFF_S = 60.0
+VOICE_FRESH_S = 1.5
+MAX_REJECTED_RATINGS = 3  # in a row, before giving up on them
 RECORD_HOLD_S = 1.6  # a turn's record waits until it can no longer prove a false end
 MAX_HOLD_S = 10.0  # longer rate limits drop the turn instead of going quiet
 FINALIZE = object()
@@ -59,6 +66,8 @@ class Turn:
     decision: str = "silence"
     cut_in: bool = False  # Anima took the floor: only stop words stop her
     after_stop: bool = False  # opened by interrupting her
+    mood: list[float] | None = None  # the mood the reply was made in
+    rating: asyncio.Task | None = None
 
 
 @dataclass
@@ -70,12 +79,23 @@ class Overlap:
 
 
 class Session:
-    def __init__(self, settings, vad, stt, llm, tts, playback, send: Callable[[dict], None], log_: TurnLog, scorer=None):
+    def __init__(self, settings, vad, stt, llm, tts, playback, send: Callable[[dict], None], log_: TurnLog, scorer=None, rater=None):
         self.settings = settings
         self.history = History()
         self._vad, self._stt, self._llm, self._tts = vad, stt, llm, tts
         self._playback, self._send, self._log = playback, send, log_
         self._scorer = scorer
+        self._rater = rater
+        self._mood = Mood()
+        self._voice = VoiceMeter()
+        self._ratings: set[asyncio.Task] = set()
+        self._rating_blocked_until = 0.0
+        self._ratings_asked = 0
+        self._rating_applied = 0
+        self._ratings_rejected = 0
+        self._mood_note = ""
+        self._next_tick = TICK_S
+        self._sent_mood: dict | None = None
         self._detector = TurnDetector(settings.draft_silence_ms, settings.end_silence_ms, settings.barge_in_ms)
         self._buffer = TranscriptBuffer()
         self._finalized = asyncio.Event()  # set whenever a final result arrives
@@ -135,13 +155,19 @@ class Session:
         if self._overlap and self._silent_frames == self._draft_frames:
             self._outbox.put_nowait(FINALIZE)  # the sound stopped: ask for its words now
         self._check_floor()
+        if self.settings.emotion_enabled:
+            self._feel(frame)
         turn = self._ended
         if turn and turn.finished and turn.response_ms is not None and not self._overlap:
             if self._frames * FRAME_S - turn.end > RECORD_HOLD_S:
                 self._write(turn)
 
     async def client_message(self, message) -> None:
-        if not isinstance(message, dict) or message.get("type") != "client_timing":
+        if not isinstance(message, dict):
+            return
+        if message.get("type") == "face":
+            self._see(message.get("valence"), message.get("arousal"))
+        if message.get("type") != "client_timing":
             return
         turn_id, response_ms = message.get("turn_id"), message.get("response_ms")
         turn = self._ended
@@ -179,6 +205,67 @@ class Session:
                 if not self._stt_down:  # once per outage, not once per frame
                     self._stt_down = True
                     self._error(error)
+
+    # ---- mood ----
+
+    def _feel(self, frame: np.ndarray) -> None:
+        now = self._frames * FRAME_S
+        # Only the user's own speech: not what comes back while she is talking.
+        if self._detector.speaking and self._state == "listening" and self._open:
+            self._voice.feed(frame)
+        if now < self._next_tick:
+            return
+        self._next_tick += TICK_S
+        arousal = self._voice.arousal()
+        if arousal is not None and now - self._speech_at <= VOICE_FRESH_S:
+            self._mood.voice(arousal, now)
+        self._mood.tick(now)
+        pleasure, energy, dominance = (round(v, 2) for v in self._mood.values)
+        message = {
+            "type": "mood", "pleasure": pleasure, "arousal": energy, "dominance": dominance,
+            "affinity": round(self._mood.affinity, 2), "moved_by": self._mood.moved_by, "note": self._mood_note,
+        }
+        if message != self._sent_mood:
+            self._sent_mood = message
+            self._send(message)
+
+    def _see(self, valence, arousal) -> None:
+        numbers = all(type(v) in (int, float) and math.isfinite(v) for v in (valence, arousal))
+        if self.settings.emotion_enabled and numbers:
+            self._mood.face(valence, arousal, self._frames * FRAME_S)
+
+    def _rate(self, turn: Turn, text: str) -> None:
+        if self._rater is None or not self.settings.emotion_enabled or monotonic() < self._rating_blocked_until:
+            return
+        self._ratings_asked += 1
+        turn.rating = asyncio.create_task(
+            self._apply_rating(self._ratings_asked, text, self.history.last_reply())
+        )
+        self._ratings.add(turn.rating)
+        turn.rating.add_done_callback(self._ratings.discard)
+
+    async def _apply_rating(self, number: int, text: str, last_reply: str) -> None:
+        """Runs beside the reply. Failing only means the mood stays as it was."""
+        try:
+            rating = await self._rater.rate(text, last_reply)
+        except ProviderError as error:
+            log.warning("%s", error.message)
+            status = error.status or 0
+            if 400 <= status < 500 and status != 429:
+                self._ratings_rejected += 1
+                if error.fatal or self._ratings_rejected >= MAX_REJECTED_RATINGS:
+                    self._rater = None
+                    self._mood_note = f"word ratings unavailable (HTTP {status})"
+            if error.retry_after is not None:
+                self._rating_blocked_until = monotonic() + max(error.retry_after, RATING_BACKOFF_S)
+            return
+        except Exception:
+            log.exception("mood rating failed")
+            return
+        self._ratings_rejected = 0
+        if rating and number > self._rating_applied:  # a slow older one must not win
+            self._rating_applied = number
+            self._mood.rate(rating)
 
     # ---- turn events ----
 
@@ -259,7 +346,10 @@ class Session:
         if self._holding:
             return
         talked = self._speech_at - turn.start - LEAD_S
-        if self.settings.cut_in_enabled and talked >= self.settings.cut_in_after_s and not self._answering:
+        patience = self.settings.cut_in_after_s
+        if self.settings.emotion_enabled:
+            patience = cut_in_after(self._mood, patience)
+        if self.settings.cut_in_enabled and talked >= patience and not self._answering:
             turn.cut_in, turn.decision = True, "cut_in"
             self._detector.reset()  # carrying on must count as new speech
             self._confirm(turn, now)
@@ -411,6 +501,8 @@ class Session:
         """Speech resumed before any reply was audible: answer the whole utterance once."""
         turn = self._answering
         self._stop_answer()
+        if turn.rating:
+            turn.rating.cancel()  # the whole sentence is rated once
         if turn.user_added:
             self.history.pop_user()
         turn.finished = True
@@ -459,8 +551,14 @@ class Session:
         return self._buffer.text_since(turn.start)
 
     def _new_reply(self, turn: Turn, text: str) -> Reply:
-        messages = self.history.messages(text, CUT_IN_INSTRUCTION if turn.cut_in else None)
-        reply = Reply(self._llm, self._tts, messages, TurnTimer(turn.id, turn.speech_end))
+        notes = [CUT_IN_INSTRUCTION] if turn.cut_in else []
+        voice = None
+        if self.settings.emotion_enabled:
+            notes.insert(0, describe(self._mood))
+            voice = style(self._mood)
+            turn.mood = [round(v, 2) for v in (*self._mood.values, self._mood.affinity)]
+        messages = self.history.messages(text, "\n".join(notes) or None)
+        reply = Reply(self._llm, self._tts, messages, TurnTimer(turn.id, turn.speech_end), voice)
         reply.on_text = lambda words: self._reply_text(turn, reply, words)
         reply.start()
         reply.task.add_done_callback(self._note_rate_limit)
@@ -499,6 +597,7 @@ class Session:
                 turn.wordless = True
                 self._done(turn)
                 return
+            self._rate(turn, text)
             self.history.add_user(text)
             turn.user_added = True
             self._transcript("user", turn.id, text, final=True)
@@ -611,6 +710,7 @@ class Session:
             "interrupted": turn.interrupted, "false_end": turn.false_end, "draft_used": turn.draft_used,
             "smart_turn": bool(self._scorer and self.settings.smart_turn_enabled),
             "decision": turn.decision, "score": turn.score,
+            "emotion": self.settings.emotion_enabled, "mood": turn.mood,
         }))
 
     def _spawn(self, coroutine) -> None:
@@ -624,6 +724,8 @@ class Session:
         if self._score_task:
             self._score_task.cancel()
         self._overlap = self._waiting = None
+        for task in self._ratings:
+            task.cancel()
         if self._open:
             self._discard_draft(self._open)
             self._open = None

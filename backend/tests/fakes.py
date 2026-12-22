@@ -118,10 +118,12 @@ class FakeTtsStream:
 class FakeTts:
     def __init__(self):
         self.streams: list[FakeTtsStream] = []
+        self.styles: list = []
         self.words: list[Word] = []
         self.finish = True
 
-    async def open(self):
+    async def open(self, style=None):
+        self.styles.append(style)
         self.streams.append(FakeTtsStream(self.words, self.finish))
         return self.streams[-1]
 
@@ -142,6 +144,22 @@ class FakeScorer:
         if self.error:
             raise self.error
         return self.value
+
+
+class FakeRater:
+    def __init__(self, rating=None):
+        self.rating = rating
+        self.error = None
+        self.stall = False
+        self.calls: list[tuple[str, str]] = []
+
+    async def rate(self, user_text, last_reply):
+        self.calls.append((user_text, last_reply))
+        if self.stall:
+            await asyncio.Event().wait()
+        if self.error:
+            raise self.error
+        return self.rating
 
 
 class FakePlayback:
@@ -189,7 +207,7 @@ async def settle():
 
 
 class Driver:
-    def __init__(self, tmp_path, vad=None, scorer=None, **overrides):
+    def __init__(self, tmp_path, vad=None, scorer=None, rater=None, **overrides):
         settings = Settings(
             _env_file=None, deepgram_api_key="x", groq_api_key="x", cartesia_api_key="x", **overrides
         )
@@ -200,7 +218,7 @@ class Driver:
         self.log_path = tmp_path / "turns.jsonl"
         self.session = Session(
             settings, self.vad, self.stt, self.llm, self.tts, self.playback,
-            self.sent.append, TurnLog(str(self.log_path)), scorer=scorer,
+            self.sent.append, TurnLog(str(self.log_path)), scorer=scorer, rater=rater,
         )
         self.task = asyncio.create_task(self.session.run())
 

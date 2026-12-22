@@ -1,6 +1,8 @@
 import { useEffect, useReducer, useRef, useState } from 'react'
 import { useResponseTimer } from './audio/useResponseTimer'
+import { Camera } from './components/Camera'
 import { Controls, type Phase } from './components/Controls'
+import { MoodPanel } from './components/MoodPanel'
 import { LatencyPanel } from './components/LatencyPanel'
 import { Transcript } from './components/Transcript'
 import { TurnPanel } from './components/TurnPanel'
@@ -73,6 +75,9 @@ export default function App() {
         <Transcript lines={state.lines} />
         <div className="space-y-4">
           <TurnPanel decision={state.decision} />
+          {/* The server sends a mood only when the emotion system is on. */}
+          {state.mood && <MoodPanel mood={state.mood} />}
+          {connection && state.mood && <Camera send={connection.send} />}
           <LatencyPanel state={state} />
         </div>
       </div>
