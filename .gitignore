@@ -12,3 +12,4 @@ dist/
 recordings/
 frontend/public/models/
 frontend/public/wasm/
+backend/data/

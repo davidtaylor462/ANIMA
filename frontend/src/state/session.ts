@@ -1,4 +1,4 @@
-import type { AgentState, Decision, Role, ServerMessage, Stages } from '../transport/events'
+import type { AgentState, Decision, MemoryItem, Role, ServerMessage, Stages } from '../transport/events'
 
 export interface Line {
   role: Role
@@ -39,6 +39,13 @@ export interface SessionState {
   awaiting: number | null
   decision: TurnDecision | null
   mood: Mood | null
+  /** Null until the server sends a list: it does so only when memory is on. */
+  memories: MemoryItem[] | null
+  memoryProblem: string | null
+  /** Ids added or changed since the first list, and ids the latest reply used. */
+  changed: number[]
+  used: number[]
+  memoryMs: number | null
   falseTurnEnds: number
   turnCount: number
   error: string | null
@@ -57,6 +64,11 @@ export const initial: SessionState = {
   awaiting: null,
   decision: null,
   mood: null,
+  memories: null,
+  memoryProblem: null,
+  changed: [],
+  used: [],
+  memoryMs: null,
   falseTurnEnds: 0,
   turnCount: 0,
   error: null,
@@ -87,6 +99,15 @@ export function sessionReducer(state: SessionState, action: Action): SessionStat
         awaiting: unmeasured && state.awaiting === id ? null : state.awaiting,
       }
     }
+    case 'memories': {
+      const before = state.memories && new Map(state.memories.map((m) => [m.id, m.updated]))
+      const changed = action.items
+        .filter((m) => state.changed.includes(m.id) || (before && before.get(m.id) !== m.updated))
+        .map((m) => m.id)
+      return { ...state, memories: action.items, memoryProblem: action.problem, changed }
+    }
+    case 'memory_used':
+      return { ...state, used: action.ids, memoryMs: action.waited_ms }
     case 'mood': {
       const { pleasure, arousal, dominance, affinity, moved_by: movedBy, note } = action
       return { ...state, mood: { pleasure, arousal, dominance, affinity, movedBy, ...(note ? { note } : {}) } }

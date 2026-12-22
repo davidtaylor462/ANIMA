@@ -13,6 +13,7 @@ import numpy as np
 from app.emotion.outputs import cut_in_after, describe, style
 from app.emotion.state import TICK_S, Mood
 from app.emotion.voice import VoiceMeter
+from app.memory.recall import Recall
 from app.pipeline.backchannel import make_clips
 from app.pipeline.history import History, heard_text
 from app.pipeline.reply import Reply
@@ -68,6 +69,12 @@ class Turn:
     after_stop: bool = False  # opened by interrupting her
     mood: list[float] | None = None  # the mood the reply was made in
     rating: asyncio.Task | None = None
+    epoch: int = 0  # deletes start a new one: older talk is neither kept nor saved
+    noted: bool = False  # handed to memory
+    memories: int = 0  # used in the reply
+    memory_ms: int = 0
+    memory_ids: list[int] | None = None
+    follow_up_ids: list[int] | None = None
 
 
 @dataclass
@@ -79,13 +86,15 @@ class Overlap:
 
 
 class Session:
-    def __init__(self, settings, vad, stt, llm, tts, playback, send: Callable[[dict], None], log_: TurnLog, scorer=None, rater=None):
+    def __init__(self, settings, vad, stt, llm, tts, playback, send: Callable[[dict], None], log_: TurnLog, scorer=None, rater=None, memory=None):
         self.settings = settings
         self.history = History()
         self._vad, self._stt, self._llm, self._tts = vad, stt, llm, tts
         self._playback, self._send, self._log = playback, send, log_
         self._scorer = scorer
         self._rater = rater
+        self._memory = Recall(memory, send) if memory and settings.memory_enabled else None
+        self._epoch = 0
         self._mood = Mood()
         self._voice = VoiceMeter()
         self._ratings: set[asyncio.Task] = set()
@@ -157,6 +166,8 @@ class Session:
         self._check_floor()
         if self.settings.emotion_enabled:
             self._feel(frame)
+        if self._memory and self._open:
+            self._memory.tick(self._frames * FRAME_S)
         turn = self._ended
         if turn and turn.finished and turn.response_ms is not None and not self._overlap:
             if self._frames * FRAME_S - turn.end > RECORD_HOLD_S:
@@ -165,6 +176,10 @@ class Session:
     async def client_message(self, message) -> None:
         if not isinstance(message, dict):
             return
+        if self._memory and message.get("type") == "memory_delete_all":
+            await self._delete_memory(None)
+        if self._memory and message.get("type") == "memory_delete" and type(message.get("id")) is int:
+            await self._delete_memory(message["id"])
         if message.get("type") == "face":
             self._see(message.get("valence"), message.get("arousal"))
         if message.get("type") != "client_timing":
@@ -176,6 +191,10 @@ class Session:
 
     async def run(self) -> None:
         sender = asyncio.create_task(self._send_to_stt())
+        if self._memory:
+            if self.settings.emotion_enabled:
+                self._mood.affinity = self._memory.service.store.affinity(self._mood.affinity)
+            self._memory.start()
         if self._scorer and self.settings.backchannel_enabled:
             self._clip_task = asyncio.create_task(self._load_clips())
         try:
@@ -189,6 +208,9 @@ class Session:
                     text = self._buffer.text_since(self._open.start)
                     if text:
                         self._transcript("user", self._open.id, text, final=False)
+                        if self._memory:
+                            self._memory.heard(text)
+                            self._memory.tick(self._frames * FRAME_S)  # do not wait for the next frame
         finally:
             sender.cancel()
 
@@ -266,6 +288,71 @@ class Session:
         if rating and number > self._rating_applied:  # a slow older one must not win
             self._rating_applied = number
             self._mood.rate(rating)
+            self._keep_affinity()
+
+    # ---- memory ----
+
+    def _keep_affinity(self) -> None:
+        if self._memory:
+            self._memory.service.store.set_affinity(self._mood.affinity)
+
+    async def _recall_for(self, turn: Turn, text: str) -> None:
+        if not self._memory:
+            return
+        found, turn.memory_ms = await self._memory.for_reply(text)
+        turn.memory_ids = [m.id for m in found]
+        turn.memories = len(found)
+
+    def _note_turn(self, turn: Turn) -> None:
+        """Hand what the user said to memory, once."""
+        if not self._memory or turn.noted or not turn.user_added or turn.epoch != self._epoch or not turn.reply:
+            return
+        turn.noted = True
+        self._memory.turn(self.history.last_reply(), turn.reply.user_text)
+
+    def _asked(self, turn: Turn, said: str) -> None:
+        """A follow-up counts as asked only once she has put a question."""
+        if self._memory and turn.follow_up_ids and "?" in said:
+            self._memory.asked(turn.follow_up_ids)
+
+    async def _delete_memory(self, memory_id: int | None) -> None:
+        self._epoch += 1  # from here, nothing older is kept or saved
+        await self._memory.delete(memory_id)
+        self.history.clear()  # or she could repeat it, or save it again
+        for turn in (self._open, self._answering):
+            if turn and turn.draft and turn.draft is not turn.reply:
+                self._discard_draft(turn)
+        if memory_id is None:
+            for task in self._ratings:
+                task.cancel()
+            self._mood.affinity = Mood().affinity
+        turn = self._answering
+        if not turn or not turn.reply:
+            return
+        used = [*(turn.memory_ids or []), *(turn.follow_up_ids or [])]
+        if self._state == "thinking":  # nothing heard yet: answer again from what is left
+            self._redo(turn)
+        elif self._state == "speaking" and (memory_id in used or (memory_id is None and used)):
+            self._interrupt()
+            waiting, self._waiting = self._waiting, None
+            if waiting:
+                waiting.decision = "after_cut_in"
+                self._answer_turn(waiting)
+
+    def _redo(self, turn: Turn) -> None:
+        text = turn.reply.user_text
+        self._stop_answer()
+        self._answering = turn
+        turn.reply, turn.memory_ids, turn.follow_up_ids = None, None, None
+        turn.epoch, turn.noted = self._epoch, True  # her answer is kept; what was said is not saved
+        self._answer = asyncio.create_task(self._answer_again(turn, text))
+
+    async def _answer_again(self, turn: Turn, text: str) -> None:
+        await self._recall_for(turn, text)
+        turn.reply = self._new_reply(turn, text)
+        self.history.add_user(text)
+        turn.reply.timer.mark("turn_confirmed")
+        await self._speak(turn)
 
     # ---- turn events ----
 
@@ -330,7 +417,9 @@ class Session:
         if previous and not holding:
             self._write(previous)
         self._turns += 1
-        self._open = Turn(self._turns, onset - LEAD_S if start is None else start)
+        self._open = Turn(self._turns, onset - LEAD_S if start is None else start, epoch=self._epoch)
+        if self._memory:
+            self._memory.new_utterance()
 
     def _open_meanwhile(self, onset: float) -> None:
         """The user carries on while Anima holds the floor: keep it for the next turn."""
@@ -516,7 +605,9 @@ class Session:
         reply = turn.reply
         heard = heard_text(reply.words, self._playback.samples_played, self.settings.playback_buffer_ms)
         self._stop_answer()
-        self.history.add_assistant(heard)
+        if turn.epoch == self._epoch:
+            self.history.add_assistant(heard)
+        self._asked(turn, heard)
         turn.interrupted = turn.finished = True
         self._transcript("assistant", turn.id, heard, final=True, interrupted=True)
         self._set_state("listening")
@@ -557,6 +648,10 @@ class Session:
             notes.insert(0, describe(self._mood))
             voice = style(self._mood)
             turn.mood = [round(v, 2) for v in (*self._mood.values, self._mood.affinity)]
+        if self._memory:
+            found = [m for m in self._memory.service.store.all() if m.id in (turn.memory_ids or [])]
+            notes += self._memory.notes(found, follow_ups=not turn.cut_in)
+            turn.follow_up_ids = [] if turn.cut_in else [m.id for m in self._memory.follow_ups]
         messages = self.history.messages(text, "\n".join(notes) or None)
         reply = Reply(self._llm, self._tts, messages, TurnTimer(turn.id, turn.speech_end), voice)
         reply.on_text = lambda words: self._reply_text(turn, reply, words)
@@ -568,6 +663,7 @@ class Session:
         text = await self._final_text(turn)
         stop_only = turn.after_stop and only_stop(text, self.settings.stop_phrases)
         if text and not stop_only and monotonic() >= self._llm_blocked_until:
+            await self._recall_for(turn, text)
             turn.draft = self._new_reply(turn, text)
         return text
 
@@ -610,12 +706,29 @@ class Session:
                     raise ProviderError("llm", f"rate limited, retry in {round(hold)} s")
                 if hold > 0:
                     await asyncio.sleep(hold)
+                await self._recall_for(turn, text)
                 self.history.pop_user()
                 turn.reply = self._new_reply(turn, text)
                 self.history.add_user(text)
             turn.reply.timer.speech_end = turn.speech_end
             turn.reply.timer.mark("turn_confirmed", confirmed_at)
             turn.reply.timer.mark("transcript_final", transcript_at)
+        except ProviderError as error:
+            await self._fail(turn, error)
+            return
+        except Exception:
+            log.exception("reply failed")
+            await self._fail(turn, ProviderError("llm", "reply failed; see the server log"))
+            return
+        await self._speak(turn)
+
+    async def _speak(self, turn: Turn) -> None:
+        try:
+            if self._memory:
+                self._send({
+                    "type": "memory_used", "turn_id": turn.id,
+                    "ids": turn.memory_ids or [], "waited_ms": turn.memory_ms,
+                })
             turn.reply.release(self._playback)
             await turn.reply.wait()
             await self._playback.drained()
@@ -626,7 +739,9 @@ class Session:
             log.exception("reply failed")
             await self._fail(turn, ProviderError("llm", "reply failed; see the server log"))
             return
-        self.history.add_assistant(turn.reply.full_text.strip())
+        if turn.epoch == self._epoch:
+            self.history.add_assistant(turn.reply.full_text.strip())
+        self._asked(turn, turn.reply.full_text)
         self._replied += 1
         self._transcript("assistant", turn.id, turn.reply.full_text.strip(), final=True)
         self._done(turn)
@@ -637,6 +752,7 @@ class Session:
         self._playback.flush()
         if turn.reply:
             await turn.reply.cancel()
+        self._note_turn(turn)  # said, even though the reply failed
         if turn.user_added:
             self.history.pop_user()
         self._error(error)
@@ -656,6 +772,7 @@ class Session:
         if not turn or not turn.reply:
             return
         turn.reply.timer.mark("audio_first_sent")
+        self._note_turn(turn)
         self._buffer.clear_before(turn.end)  # this utterance is answered; never merge it again
         self._set_state("speaking")
         self._timings(turn)
@@ -711,6 +828,7 @@ class Session:
             "smart_turn": bool(self._scorer and self.settings.smart_turn_enabled),
             "decision": turn.decision, "score": turn.score,
             "emotion": self.settings.emotion_enabled, "mood": turn.mood,
+            "memory_ms": turn.memory_ms, "memories_used": turn.memories,
         }))
 
     def _spawn(self, coroutine) -> None:
@@ -724,6 +842,10 @@ class Session:
         if self._score_task:
             self._score_task.cancel()
         self._overlap = self._waiting = None
+        if self._memory:
+            if self._answering:
+                self._note_turn(self._answering)
+            self._memory.close()
         for task in self._ratings:
             task.cancel()
         if self._open:

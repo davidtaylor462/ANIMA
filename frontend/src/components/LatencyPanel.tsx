@@ -53,6 +53,7 @@ export function LatencyPanel({ state }: { state: SessionState }) {
           </div>
         ))}
       </div>
+      {state.memoryMs != null && <p className="text-xs">Memory added {ms(state.memoryMs)} to the last reply.</p>}
       <p className="text-xs text-slate-500">Measured in the browser. Excludes microphone and speaker hardware delay.</p>
     </section>
   )

@@ -1,6 +1,6 @@
 # ANIMA
 
-A voice companion you can interrupt. Phases 1 to 3: a full-duplex voice loop in the browser with smarter turn-taking, a mood that shapes the replies, and a live, honest latency display.
+A voice companion you can interrupt. Phases 1 to 4: a full-duplex voice loop in the browser with smarter turn-taking, a mood that shapes the replies, memory across conversations, and a live, honest latency display.
 
 ```text
 browser ⇄ WebRTC ⇄ Python server
@@ -15,6 +15,7 @@ browser ⇄ WebRTC ⇄ Python server
 - **Listening sounds.** After 4 s of talking, a mid-thought pause may get a quiet "mm-hmm".
 - **Cutting in.** After 30 s without a finished-sounding pause she interjects once; only a stop word stops her then.
 - **Mood.** Pleasure, arousal, dominance and affinity react fast and take about 30 s to get half-way back. Your words (rated by a second model, beside the reply), your loudness and pitch, and, if you switch it on, your facial expression move it. It colours the wording, the voice (emotion and speed) and how soon she cuts in. The words rating applies from the next reply.
+- **Memory.** Facts about you and things that happened are kept between conversations, and the ones related to what you are saying are added to the prompt. See below.
 - **Take-back.** If you resume before any reply is audible, you get one answer to the whole sentence.
 
 ## Run it
@@ -26,6 +27,7 @@ cd backend
 uv sync
 bash scripts/fetch_vad.sh         # downloads the voice detection model
 bash scripts/fetch_smart_turn.sh  # downloads the end-of-turn model
+bash scripts/fetch_embedder.sh    # downloads the memory search model
 cp .env.example .env           # then fill in the three keys
 uv run uvicorn app.main:app --port 8000
 ```
@@ -75,6 +77,25 @@ Not yet verified with the real services. With the server running:
 
 Your camera picture never leaves the browser; two numbers per half second do.
 
+## Memory
+
+While you speak, your words are compared with what is remembered, using a small model on the server ([all-MiniLM-L6-v2](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2), Apache-2.0). Up to three related memories go into the reply's prompt, with how long ago they were learned. The latency panel shows the time this added. Every four of your turns, and when the conversation ends, one request to the language model turns what you said into new or updated memories. An event can carry a question ("how did the interview go?") that is asked once, at the start of a later conversation.
+
+**What is stored and where.** Short sentences about you, their search vectors and the affinity value, in `backend/data/memory.db`: a plain file, not encrypted, ignored by git. Raw transcripts are not written there. The extraction request sends your recent words to Groq. It is told never to keep passwords or card and ID numbers, and anything that looks like one is also dropped before saving.
+
+**Deleting.** The memory panel deletes one memory or all of them. Deleting also forgets the current conversation so far, so Anima cannot repeat or save it again; if you say it again, it is remembered again. Delete all resets affinity.
+
+**Before hosting it anywhere shared, set `MEMORY_ENABLED=false`.** There are no accounts: everyone who connects would share, see and be able to delete the same memories.
+
+### Memory: live checklist
+
+Not yet verified with the real services.
+
+1. Say you have a dog called Milo, stop, start again, and ask about your pet in other words.
+2. Say you have an interview tomorrow. The next day, she should ask how it went, once.
+3. Delete a memory, then ask about it.
+4. Compare median response times with `MEMORY_ENABLED=false`.
+
 ## Limits
 
-Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her.
+Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her. Memory search matches meaning only roughly: in a spot check, "satay sauce" did not reach a stored peanut allergy. There are no accounts, and memories cannot be edited, only deleted.

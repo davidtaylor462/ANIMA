@@ -72,3 +72,23 @@ Judgement calls made while building Phases 1 to 3, with what each costs if wrong
 - voice reading is weak: browser automatic gain control flattens loudness, faster speech reads as noise, a quiet mic loses pitch
 - an error inside the face-tracking timer repeats with no note
 - `excited` is outside Cartesia's primary emotions and needs a live check
+
+## Phase 4: memory
+
+### Rulings
+
+- A reply waits up to 50 ms for a memory search when none matches the final words, because short questions have no partial transcript to search ahead of. The spec said it does not wait. Measured about 3 ms.
+- Per-conversation memory logic lives in `app/memory/recall.py`, not in the session.
+- A follow-up counts as asked only once she has said something containing a question mark. The spec said adding it to the first reply was enough, but then she could answer "Hi there." and never ask. If her question is about something else, the follow-up is still counted.
+- Deleting while a reply is being prepared makes her answer again without it. Deleting while she is saying something that used the deleted memory stops her. The spec did not cover this.
+- The sensitive-data filter errs towards dropping: it also drops phone numbers and other numbers of seven or more digits.
+
+### Left for later
+
+- The sensitive-data filter is a pattern list, so a secret phrased in an unforeseen way can get through if the extraction model also ignores its instruction.
+- What is being said at the moment of a delete stays in the current conversation's history, without the reply.
+- A turn is not remembered if the reply fails before it is built (long rate limit), if the page closes before the reply starts, or if "stop" ends a cut-in before any audio.
+- An extractor answer in the wrong shape discards those turns. A permanent non-fatal error, such as a model that rejects `reasoning_effort`, is retried every turn and not shown in the inspector.
+- After a long outage, the 50-turn cap can drop a turn that was never read.
+- A turn opened by "stop" during a cut-in, with no speech detected, keeps an old delete counter and is not saved.
+- Memory search misses loosely related wording ("satay sauce" does not reach a peanut allergy).

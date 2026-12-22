@@ -207,7 +207,7 @@ async def settle():
 
 
 class Driver:
-    def __init__(self, tmp_path, vad=None, scorer=None, rater=None, **overrides):
+    def __init__(self, tmp_path, vad=None, scorer=None, rater=None, memory=None, **overrides):
         settings = Settings(
             _env_file=None, deepgram_api_key="x", groq_api_key="x", cartesia_api_key="x", **overrides
         )
@@ -218,7 +218,7 @@ class Driver:
         self.log_path = tmp_path / "turns.jsonl"
         self.session = Session(
             settings, self.vad, self.stt, self.llm, self.tts, self.playback,
-            self.sent.append, TurnLog(str(self.log_path)), scorer=scorer, rater=rater,
+            self.sent.append, TurnLog(str(self.log_path)), scorer=scorer, rater=rater, memory=memory,
         )
         self.task = asyncio.create_task(self.session.run())
 

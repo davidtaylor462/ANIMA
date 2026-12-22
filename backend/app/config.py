@@ -49,6 +49,15 @@ class Settings(BaseSettings):
     emotion_enabled: bool = True
     rating_model: str = "openai/gpt-oss-120b"
 
+    # Phase 4: memory. An empty memory_model means the rating model.
+    memory_enabled: bool = True
+    memory_model: str = ""
+    memory_path: str = "data/memory.db"
+    embed_model_dir: str = "models/minilm"
+    memory_threshold: float = 0.3
+    memory_top_k: int = 3
+    memory_save_every: int = 4
+
 
 def load_settings(env_file: str | None = ".env") -> Settings:
     path = BACKEND_DIR / env_file if env_file else None

@@ -4,6 +4,7 @@ import { Camera } from './components/Camera'
 import { Controls, type Phase } from './components/Controls'
 import { MoodPanel } from './components/MoodPanel'
 import { LatencyPanel } from './components/LatencyPanel'
+import { MemoryInspector } from './components/MemoryInspector'
 import { Transcript } from './components/Transcript'
 import { TurnPanel } from './components/TurnPanel'
 import { initial, sessionReducer } from './state/session'
@@ -79,6 +80,15 @@ export default function App() {
           {state.mood && <MoodPanel mood={state.mood} />}
           {connection && state.mood && <Camera send={connection.send} />}
           <LatencyPanel state={state} />
+          {state.memories && (
+            <MemoryInspector
+              items={state.memories}
+              changed={state.changed}
+              used={state.used}
+              problem={state.memoryProblem}
+              send={connection?.send}
+            />
+          )}
         </div>
       </div>
     </main>

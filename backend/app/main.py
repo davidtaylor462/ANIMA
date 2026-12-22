@@ -7,6 +7,10 @@ from pydantic import BaseModel
 
 from app.config import BACKEND_DIR, load_settings
 from app.emotion.rater import GroqRater
+from app.memory.embed import Embedder
+from app.memory.extract import GroqExtractor
+from app.memory.service import MemoryService
+from app.memory.store import MemoryStore
 from app.pipeline.session import Session
 from app.providers.llm import GroqLlm
 from app.providers.stt import DeepgramStt
@@ -41,6 +45,27 @@ def load_scorer() -> SmartTurn | None:
 scorer = load_scorer()
 
 
+def load_memory() -> MemoryService | None:
+    if not settings.memory_enabled:
+        return None
+    try:
+        embedder = Embedder(str(BACKEND_DIR / settings.embed_model_dir))
+    except Exception as error:
+        logging.getLogger(__name__).warning(
+            "Memory is off (%s). Run: bash scripts/fetch_embedder.sh", type(error).__name__
+        )
+        return None
+    return MemoryService(
+        MemoryStore(str(BACKEND_DIR / settings.memory_path)),
+        embedder,
+        GroqExtractor(settings.groq_api_key, settings.memory_model or settings.rating_model),
+        threshold=settings.memory_threshold, top_k=settings.memory_top_k, save_every=settings.memory_save_every,
+    )
+
+
+memory = load_memory()
+
+
 def make_session(playback, send) -> Session:
     return Session(
         settings,
@@ -52,6 +77,7 @@ def make_session(playback, send) -> Session:
         send,
         turn_log,
         scorer=scorer,
+        memory=memory,
         rater=GroqRater(settings.groq_api_key, settings.rating_model) if settings.emotion_enabled else None,
     )
 
@@ -63,6 +89,8 @@ peers = PeerManager(make_session)
 async def lifespan(_app: FastAPI):
     yield
     await peers.close()
+    if memory:
+        await memory.close()
 
 
 app = FastAPI(lifespan=lifespan)

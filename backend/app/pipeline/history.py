@@ -22,6 +22,9 @@ class History:
         if text:
             self._turns.append({"role": "assistant", "content": text})
 
+    def clear(self) -> None:
+        self._turns.clear()
+
     def last_reply(self) -> str:
         return next((t["content"] for t in reversed(self._turns) if t["role"] == "assistant"), "")
 
