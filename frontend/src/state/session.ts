@@ -1,0 +1,84 @@
+import type { AgentState, Role, ServerMessage, Stages } from '../transport/events'
+
+export interface Line {
+  role: Role
+  turnId: number
+  text: string
+  final: boolean
+  interrupted: boolean
+}
+
+export interface Turn {
+  stages?: Stages
+  responseMs?: number
+}
+
+export interface SessionState {
+  status: AgentState
+  lines: Line[]
+  turns: Record<number, Turn>
+  latestTurn: number | null
+  /** The confirmed turn still waiting for the browser to hear its reply. */
+  awaiting: number | null
+  falseTurnEnds: number
+  turnCount: number
+  error: string | null
+}
+
+export type Action =
+  | ServerMessage
+  | { type: 'response_time'; turn_id: number; ms: number }
+  | { type: 'reset' }
+
+export const initial: SessionState = {
+  status: 'listening',
+  lines: [],
+  turns: {},
+  latestTurn: null,
+  awaiting: null,
+  falseTurnEnds: 0,
+  turnCount: 0,
+  error: null,
+}
+
+const withTurn = (state: SessionState, id: number, patch: Turn) => ({
+  ...state.turns,
+  [id]: { ...state.turns[id], ...patch },
+})
+
+export function sessionReducer(state: SessionState, action: Action): SessionState {
+  switch (action.type) {
+    case 'reset':
+      return initial
+    case 'state':
+      return { ...state, status: action.value }
+    case 'error':
+      return { ...state, error: `${action.stage}: ${action.message}` }
+    case 'response_time':
+      return { ...state, awaiting: null, turns: withTurn(state, action.turn_id, { responseMs: action.ms }) }
+    case 'timings':
+      return {
+        ...state,
+        latestTurn: action.turn_id,
+        falseTurnEnds: action.false_turn_ends,
+        turnCount: action.turns,
+        turns: withTurn(state, action.turn_id, { stages: action.stages }),
+      }
+    case 'transcript': {
+      const { role, turn_id: turnId, text, final, interrupted } = action
+      const index = state.lines.findIndex((l) => l.role === role && l.turnId === turnId)
+      const lines = [...state.lines]
+      const line = { role, turnId, text, final, interrupted }
+      if (!text && !interrupted) {
+        if (index >= 0) lines.splice(index, 1)
+      } else if (index >= 0) lines[index] = line
+      else lines.push(line)
+
+      const confirmed = role === 'user' && final
+      const awaiting = confirmed
+        ? text ? turnId : state.awaiting === turnId ? null : state.awaiting
+        : state.awaiting
+      return { ...state, lines, awaiting, error: confirmed && text ? null : state.error }
+    }
+  }
+}

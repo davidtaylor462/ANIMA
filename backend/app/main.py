@@ -1,0 +1,61 @@
+import logging
+from contextlib import asynccontextmanager
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from pydantic import BaseModel
+
+from app.config import BACKEND_DIR, load_settings
+from app.pipeline.session import Session
+from app.providers.llm import GroqLlm
+from app.providers.stt import DeepgramStt
+from app.providers.tts import CartesiaTts
+from app.telemetry.turn_log import TurnLog
+from app.transport.peer import PeerManager
+from app.turn.vad import SileroVad
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+
+settings = load_settings()
+VAD_MODEL = BACKEND_DIR / "models" / "silero_vad.onnx"
+if not VAD_MODEL.exists():
+    raise SystemExit("Voice detection model missing. Run: bash scripts/fetch_vad.sh")
+turn_log = TurnLog(str(BACKEND_DIR / settings.turn_log_path))
+
+
+def make_session(playback, send) -> Session:
+    return Session(
+        settings,
+        SileroVad(str(VAD_MODEL)),
+        DeepgramStt(settings.deepgram_api_key, settings.stt_model),
+        GroqLlm(settings.groq_api_key, settings.llm_model, settings.llm_reasoning_effort),
+        CartesiaTts(settings.cartesia_api_key, settings.tts_model, settings.tts_voice_id, settings.cartesia_version),
+        playback,
+        send,
+        turn_log,
+    )
+
+
+peers = PeerManager(make_session)
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    yield
+    await peers.close()
+
+
+app = FastAPI(lifespan=lifespan)
+
+
+class Offer(BaseModel):
+    sdp: str
+    type: Literal["offer"]
+
+
+@app.post("/offer")
+async def offer(body: Offer) -> dict:
+    try:
+        return await peers.offer(body.sdp, body.type)
+    except ValueError:
+        raise HTTPException(400, "invalid offer") from None

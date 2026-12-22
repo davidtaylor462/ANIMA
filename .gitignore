@@ -1,0 +1,11 @@
+.env
+logs/
+backend/models/
+.venv/
+__pycache__/
+.pytest_cache/
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+.superpowers/

@@ -1,0 +1,77 @@
+import { useEffect, useReducer, useRef, useState } from 'react'
+import { useResponseTimer } from './audio/useResponseTimer'
+import { Controls, type Phase } from './components/Controls'
+import { LatencyPanel } from './components/LatencyPanel'
+import { Transcript } from './components/Transcript'
+import { initial, sessionReducer } from './state/session'
+import { connect, type Connection } from './transport/connection'
+
+function describe(error: unknown): string {
+  if (error instanceof DOMException && error.name === 'NotAllowedError') {
+    return 'Microphone access is blocked. Allow it in the browser and press Start.'
+  }
+  return error instanceof Error ? error.message : 'Could not connect.'
+}
+
+export default function App() {
+  const [state, dispatch] = useReducer(sessionReducer, initial)
+  const [phase, setPhase] = useState<Phase>('idle')
+  const [connection, setConnection] = useState<Connection | null>(null)
+  const [failure, setFailure] = useState<string | null>(null)
+  const awaiting = useRef<number | null>(null)
+  awaiting.current = state.awaiting
+
+  useResponseTimer(connection, (ms) => {
+    const turn = awaiting.current
+    if (turn === null) return
+    awaiting.current = null
+    dispatch({ type: 'response_time', turn_id: turn, ms })
+    connection?.send({ type: 'client_timing', turn_id: turn, response_ms: ms })
+  })
+
+  useEffect(() => () => connection?.close(), [connection])
+
+  const start = async () => {
+    setFailure(null)
+    setPhase('connecting')
+    dispatch({ type: 'reset' })
+    try {
+      const opened = await connect({
+        onMessage: dispatch,
+        onDropped: () => {
+          setConnection(null)
+          setPhase('dropped')
+        },
+      })
+      setConnection(opened)
+      setPhase('live')
+    } catch (error) {
+      setFailure(describe(error))
+      setPhase('idle')
+    }
+  }
+
+  const stop = () => {
+    setConnection(null) // the effect above closes it
+    setPhase('idle')
+  }
+
+  const banner = failure ?? state.error
+  return (
+    <main className="mx-auto max-w-5xl space-y-4 p-6">
+      <header className="flex items-center justify-between">
+        <h1 className="text-2xl font-semibold tracking-widest">ANIMA</h1>
+        <Controls phase={phase} status={state.status} onStart={start} onStop={stop} />
+      </header>
+      {banner && (
+        <p role="alert" className="rounded-md border border-red-500/40 bg-red-950/40 px-3 py-2 text-sm text-red-200">
+          {banner}
+        </p>
+      )}
+      <div className="grid gap-4 md:grid-cols-[1fr_20rem]">
+        <Transcript lines={state.lines} />
+        <LatencyPanel state={state} />
+      </div>
+    </main>
+  )
+}
