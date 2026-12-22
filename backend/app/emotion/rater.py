@@ -6,7 +6,7 @@ import math
 
 import groq
 
-from app.emotion.state import Rating, clamp
+from app.emotion.state import SCENES, Moment, Rating, clamp
 from app.types import ProviderError
 
 TIMEOUT_S = 5.0
@@ -16,7 +16,11 @@ PROMPT = (
     "move Anima's mood. It is her mood, not a copy of theirs: when they are sad she is concerned, when they "
     "insult her she is hurt, never hostile. Answer with JSON only, with the keys pleasure, arousal, dominance "
     "and warmth, each a number from -1 to 1. 0 means no change; most small talk is near 0. warmth is how much "
-    "this message brings them closer."
+    "this message brings them closer. Add the key moment: null, unless the user asks to see one of these "
+    "scenes or one would truly suit what they just said: "
+    + ", ".join(f"{key} ({what})" for key, what in SCENES.items())
+    + ". Then it is {\"scene\": the key, \"caption\": a short line from Anima, under 80 characters, "
+    "\"asked\": true only if the user asked to be shown it}. Most turns are null."
 )
 
 
@@ -61,4 +65,13 @@ def parse(content: str | None) -> Rating | None:
         return None
     if not all(type(v) in (int, float) and math.isfinite(v) for v in values):
         return None
-    return Rating(*(clamp(float(v)) for v in values))
+    return Rating(*(clamp(float(v)) for v in values), moment=_moment(data.get("moment")))
+
+
+def _moment(data) -> Moment | None:
+    if not isinstance(data, dict) or not isinstance(data.get("scene"), str) or data["scene"] not in SCENES:
+        return None
+    if not isinstance(data.get("caption"), str):
+        return None
+    caption = " ".join(data["caption"].split())[:80]
+    return Moment(data["scene"], caption, data.get("asked") is True) if caption else None

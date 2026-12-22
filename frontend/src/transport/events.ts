@@ -21,6 +21,7 @@ export interface MemoryItem {
 }
 
 export type ServerMessage =
+  | { type: 'moment'; turn_id: number; scene: 'rain' | 'sunset' | 'stars' | 'confetti' | 'snow'; caption: string }
   | { type: 'memories'; items: MemoryItem[]; problem: string | null }
   | { type: 'memory_used'; turn_id: number; ids: number[]; waited_ms: number }
   | { type: 'state'; value: AgentState }

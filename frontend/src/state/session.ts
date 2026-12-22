@@ -30,7 +30,16 @@ export interface Mood {
   note?: string
 }
 
+export interface Moment {
+  id: number
+  scene: Extract<ServerMessage, { type: 'moment' }>['scene']
+  caption: string
+}
+
 export interface SessionState {
+  /** Newest first. Kept across reconnects, until the page is reloaded. */
+  moments: Moment[]
+  momentCount: number
   status: AgentState
   lines: Line[]
   turns: Record<number, Turn>
@@ -55,9 +64,12 @@ export type Action =
   | ServerMessage
   | { type: 'response_time'; turn_id: number; ms: number }
   | { type: 'reset' }
+  | { type: 'remove_moment'; id: number }
 
 export const initial: SessionState = {
   status: 'listening',
+  moments: [],
+  momentCount: 0,
   lines: [],
   turns: {},
   latestTurn: null,
@@ -82,7 +94,14 @@ const withTurn = (state: SessionState, id: number, patch: Turn) => ({
 export function sessionReducer(state: SessionState, action: Action): SessionState {
   switch (action.type) {
     case 'reset':
-      return initial
+      return { ...initial, moments: state.moments, momentCount: state.momentCount }
+    case 'moment': {
+      const id = state.momentCount + 1
+      const moment = { id, scene: action.scene, caption: action.caption }
+      return { ...state, momentCount: id, moments: [moment, ...state.moments].slice(0, 5) }
+    }
+    case 'remove_moment':
+      return { ...state, moments: state.moments.filter((m) => m.id !== action.id) }
     case 'state':
       return { ...state, status: action.value }
     case 'error':

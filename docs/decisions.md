@@ -109,3 +109,18 @@ Judgement calls made while building Phases 1 to 3, with what each costs if wrong
 - A face narrower than 20% of the picture is refused even if it has enough pixels, and so are files over 15 MB.
 - If saving a new face fails, a reload brings back the previous one.
 - One segmentation result is not released when the oval fallback is used.
+
+## Phase 5, part 2: live moments
+
+### Rulings
+
+- A clip is sent once her reply is audible (or the reply ends), so words taken back send nothing.
+- Her prompt says she will try to send a clip, not that she is sending one: the model that decides is separate and can decline or fail.
+- Clip cards sit above the conversation, not under it as the design said, so a new clip is seen without scrolling.
+- Recording uses a timer so that a hidden tab can finish; not verified in a hidden tab.
+
+### Left for later
+
+- "Delete all" leaves clips already sent on screen; deleting one memory does not stop a clip for the turn in progress.
+- The 3-minute limit restarts when you reconnect.
+- Several clips asked for in a row record one after another, 6 seconds each.

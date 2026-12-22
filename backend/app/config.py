@@ -48,6 +48,9 @@ class Settings(BaseSettings):
     # Phase 3: mood. The rating uses its own model so it does not share the reply model's limits.
     emotion_enabled: bool = True
     rating_model: str = "openai/gpt-oss-120b"
+    # Live moments: the rating also decides when to send a clip. Needs emotion_enabled.
+    moments_enabled: bool = True
+    moment_interval_s: float = 180.0  # between clips the user did not ask for
 
     # Phase 4: memory. An empty memory_model means the rating model.
     memory_enabled: bool = True

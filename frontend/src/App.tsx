@@ -7,6 +7,7 @@ import { CharacterForge } from './components/CharacterForge'
 import { Avatar } from './components/Avatar'
 import { Camera } from './components/Camera'
 import { Controls, type Phase } from './components/Controls'
+import { Moments } from './components/Moments'
 import { MoodPanel } from './components/MoodPanel'
 import { LatencyPanel } from './components/LatencyPanel'
 import { MemoryInspector } from './components/MemoryInspector'
@@ -90,6 +91,7 @@ export default function App() {
       <div className="grid gap-4 md:grid-cols-[1fr_20rem]">
         <div className="space-y-4">
           <Avatar character={character} stream={connection?.remote} mood={state.mood} status={state.status} decision={state.decision} />
+          <Moments moments={state.moments} character={character} onRemove={(id) => dispatch({ type: 'remove_moment', id })} />
           <Transcript lines={state.lines} />
         </div>
         <div className="space-y-4">

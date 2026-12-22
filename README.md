@@ -113,6 +113,17 @@ Not yet verified with a real voice or a real photograph.
 2. Say something kind, then something hurtful. The face should change.
 3. Upload a photo of yourself. Check the mouth, the eyes and the edge of the hair.
 
+## Live moments
+
+Sometimes, or when you ask to see one, Anima sends a 6-second silent clip: rain at a window, a sunset, a starry night, confetti or snow, with her face and a short caption. The request that rates her mood also decides this, so there is no extra model call and her voice does not wait. Unasked clips come at most once every 3 minutes. The clip is drawn and recorded in your browser, kept until you reload (up to five) and never uploaded. These are animations, not AI-generated video. `MOMENTS_ENABLED=false` turns them off, and so does turning the emotion system off.
+
+### Moments: live checklist
+
+Not yet verified with the real services.
+
+1. Ask to be shown a sunset. A clip should appear, and her reply should say it is coming.
+2. Chat for a while. Unasked clips should be rare and suit what you said.
+
 ## Limits
 
-Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her. Memory search matches meaning only roughly: in a spot check, "satay sauce" did not reach a stored peanut allergy. There are no accounts, and memories cannot be edited, only deleted. The face is flat: it cannot turn, and teeth are not drawn. Video clips are not built yet.
+Localhost only, English only, one conversation at a time. Whether a listening sound or Anima's own voice is picked up on speakers depends on the browser's echo cancellation and is not yet checked. Stop words are English and matched anywhere in what you say over her. Memory search matches meaning only roughly: in a spot check, "satay sauce" did not reach a stored peanut allergy. There are no accounts, and memories cannot be edited, only deleted. The face is flat: it cannot turn, and teeth are not drawn. Clips are silent and come from five fixed scenes.

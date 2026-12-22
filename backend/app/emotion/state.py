@@ -16,6 +16,21 @@ SMOOTHING = 0.2
 VOICE_CLEAR, FACE_CLEAR = 0.5, 0.3  # smoothed strength that is more than ordinary wobble
 
 
+SCENES = {
+    "rain": "rain at a window", "sunset": "a sunset", "stars": "a starry night",
+    "confetti": "confetti", "snow": "snow",
+}
+
+
+@dataclass(frozen=True)
+class Moment:
+    """A clip worth sending now."""
+
+    scene: str
+    caption: str
+    asked: bool  # the user asked for it
+
+
 @dataclass(frozen=True)
 class Rating:
     """How a message should move the mood: offsets from baseline, each -1..1."""
@@ -24,6 +39,7 @@ class Rating:
     arousal: float
     dominance: float
     warmth: float
+    moment: Moment | None = None
 
 
 def clamp(value: float, low: float = -1.0, high: float = 1.0) -> float:

@@ -11,7 +11,7 @@ from time import monotonic
 import numpy as np
 
 from app.emotion.outputs import cut_in_after, describe, style
-from app.emotion.state import TICK_S, Mood
+from app.emotion.state import SCENES, TICK_S, Mood
 from app.emotion.voice import VoiceMeter
 from app.memory.recall import Recall
 from app.pipeline.backchannel import make_clips
@@ -39,6 +39,10 @@ CUT_IN_INSTRUCTION = (
 DRAFT_BACKOFF_S = 60.0
 RATING_BACKOFF_S = 60.0
 VOICE_FRESH_S = 1.5
+MOMENT_NOTE = (
+    f"You can send the user a short animated clip of yourself: {', '.join(SCENES.values())}. "
+    "When they ask to see one of these, say you will try to send it; never say it has already arrived."
+)
 MAX_REJECTED_RATINGS = 3  # in a row, before giving up on them
 RECORD_HOLD_S = 1.6  # a turn's record waits until it can no longer prove a false end
 MAX_HOLD_S = 10.0  # longer rate limits drop the turn instead of going quiet
@@ -69,6 +73,8 @@ class Turn:
     after_stop: bool = False  # opened by interrupting her
     mood: list[float] | None = None  # the mood the reply was made in
     rating: asyncio.Task | None = None
+    audible: bool = False
+    clip: object = None  # a Moment waiting until the words can no longer be taken back
     epoch: int = 0  # deletes start a new one: older talk is neither kept nor saved
     noted: bool = False  # handed to memory
     memories: int = 0  # used in the reply
@@ -103,6 +109,7 @@ class Session:
         self._rating_applied = 0
         self._ratings_rejected = 0
         self._mood_note = ""
+        self._unasked_clip_at = float("-inf")
         self._next_tick = TICK_S
         self._sent_mood: dict | None = None
         self._detector = TurnDetector(settings.draft_silence_ms, settings.end_silence_ms, settings.barge_in_ms)
@@ -261,12 +268,12 @@ class Session:
             return
         self._ratings_asked += 1
         turn.rating = asyncio.create_task(
-            self._apply_rating(self._ratings_asked, text, self.history.last_reply())
+            self._apply_rating(self._ratings_asked, turn, text, self.history.last_reply())
         )
         self._ratings.add(turn.rating)
         turn.rating.add_done_callback(self._ratings.discard)
 
-    async def _apply_rating(self, number: int, text: str, last_reply: str) -> None:
+    async def _apply_rating(self, number: int, turn: Turn, text: str, last_reply: str) -> None:
         """Runs beside the reply. Failing only means the mood stays as it was."""
         try:
             rating = await self._rater.rate(text, last_reply)
@@ -285,10 +292,32 @@ class Session:
             log.exception("mood rating failed")
             return
         self._ratings_rejected = 0
+        if rating and rating.moment:
+            turn.clip = rating.moment
+            if turn.audible or turn.finished:
+                self._send_clip(turn)
         if rating and number > self._rating_applied:  # a slow older one must not win
             self._rating_applied = number
             self._mood.rate(rating)
             self._keep_affinity()
+
+    @property
+    def _clips_on(self) -> bool:
+        # Only say a clip is possible if this turn will be rated: that is what sends it.
+        return (
+            self.settings.moments_enabled and self.settings.emotion_enabled and self._rater is not None
+            and monotonic() >= self._rating_blocked_until
+        )
+
+    def _send_clip(self, turn: Turn) -> None:
+        moment, turn.clip = turn.clip, None
+        if not moment or not self.settings.moments_enabled:
+            return
+        if not moment.asked:
+            if monotonic() - self._unasked_clip_at < self.settings.moment_interval_s:
+                return
+            self._unasked_clip_at = monotonic()
+        self._send({"type": "moment", "turn_id": turn.id, "scene": moment.scene, "caption": moment.caption})
 
     # ---- memory ----
 
@@ -325,6 +354,9 @@ class Session:
         if memory_id is None:
             for task in self._ratings:
                 task.cancel()
+            for waiting_turn in (self._open, self._answering):
+                if waiting_turn:
+                    waiting_turn.clip = None
             self._mood.affinity = Mood().affinity
         turn = self._answering
         if not turn or not turn.reply:
@@ -648,6 +680,8 @@ class Session:
             notes.insert(0, describe(self._mood))
             voice = style(self._mood)
             turn.mood = [round(v, 2) for v in (*self._mood.values, self._mood.affinity)]
+        if self._clips_on:
+            notes.append(MOMENT_NOTE)
         if self._memory:
             found = [m for m in self._memory.service.store.all() if m.id in (turn.memory_ids or [])]
             notes += self._memory.notes(found, follow_ups=not turn.cut_in)
@@ -760,6 +794,7 @@ class Session:
 
     def _done(self, turn: Turn) -> None:
         turn.finished = True
+        self._send_clip(turn)  # if she was never heard, for instance because the reply failed
         self._answering = None
         self._set_state("listening")
         waiting, self._waiting = self._waiting, None
@@ -772,6 +807,8 @@ class Session:
         if not turn or not turn.reply:
             return
         turn.reply.timer.mark("audio_first_sent")
+        turn.audible = True
+        self._send_clip(turn)
         self._note_turn(turn)
         self._buffer.clear_before(turn.end)  # this utterance is answered; never merge it again
         self._set_state("speaking")
